@@ -1,0 +1,25 @@
+# Build output
+target/
+
+# Local databases and run data
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+logs/
+*.log
+
+# Keys and secrets (never commit private keys)
+*.pem
+*.key
+.env
+
+# IDEs and OS
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+out/
+.DS_Store
