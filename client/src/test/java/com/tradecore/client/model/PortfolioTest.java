@@ -1,0 +1,67 @@
+package com.tradecore.client.model;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import com.tradecore.common.model.Side;
+import org.junit.jupiter.api.Test;
+
+class PortfolioTest {
+
+    private final Portfolio portfolio = new Portfolio(1_000_000);
+
+    @Test
+    void buyingMovesCashIntoAPosition() {
+        portfolio.applyFill("AAPL", Side.BUY, 10, 10_000);
+        assertEquals(900_000, portfolio.cashCents());
+        assertEquals(1_000_000, portfolio.equityCents());
+        PositionView p = portfolio.positions().get(0);
+        assertEquals(10, p.quantity());
+        assertEquals(10_000, p.avgCostCents());
+    }
+
+    @Test
+    void averagesCostAcrossBuys() {
+        portfolio.applyFill("AAPL", Side.BUY, 10, 10_000);
+        portfolio.applyFill("AAPL", Side.BUY, 10, 12_000);
+        assertEquals(11_000, portfolio.positions().get(0).avgCostCents());
+    }
+
+    @Test
+    void partialSellRealizesProfitOnTheSoldShares() {
+        portfolio.applyFill("AAPL", Side.BUY, 10, 10_000);
+        portfolio.applyFill("AAPL", Side.SELL, 4, 12_500);
+        PositionView p = portfolio.positions().get(0);
+        assertEquals(6, p.quantity());
+        assertEquals(10_000, p.avgCostCents());
+        assertEquals(4 * 2_500, p.realizedPnlCents());
+    }
+
+    @Test
+    void markingUpdatesUnrealizedAndEquity() {
+        portfolio.applyFill("AAPL", Side.BUY, 10, 10_000);
+        portfolio.mark("AAPL", 9_000);
+        assertEquals(-10_000, portfolio.unrealizedPnlCents());
+        assertEquals(990_000, portfolio.equityCents());
+        assertEquals(-10_000, portfolio.totalPnlCents());
+    }
+
+    @Test
+    void sellingThroughZeroOpensAShort() {
+        portfolio.applyFill("AAPL", Side.BUY, 5, 10_000);
+        portfolio.applyFill("AAPL", Side.SELL, 8, 11_000);
+        PositionView p = portfolio.positions().get(0);
+        assertEquals(-3, p.quantity());
+        assertEquals(11_000, p.avgCostCents());
+        assertEquals(5 * 1_000, p.realizedPnlCents());
+    }
+
+    @Test
+    void coveringAShortRealizesProfitWhenPriceFell() {
+        portfolio.applyFill("TSLA", Side.SELL, 10, 20_000);
+        portfolio.applyFill("TSLA", Side.BUY, 10, 18_000);
+        assertEquals(20_000, portfolio.realizedPnlCents());
+        assertEquals(0, portfolio.positions().get(0).quantity());
+        assertEquals(1_020_000, portfolio.cashCents());
+        assertEquals(portfolio.realizedPnlCents() + portfolio.unrealizedPnlCents(), portfolio.totalPnlCents());
+    }
+}
