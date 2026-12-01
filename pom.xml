@@ -26,6 +26,7 @@
     <sqlite-jdbc.version>3.54.1.0</sqlite-jdbc.version>
     <jfreechart.version>1.5.6</jfreechart.version>
     <weka.version>3.8.7</weka.version>
+    <flatlaf.version>3.7.2</flatlaf.version>
   </properties>
 
   <dependencyManagement>
@@ -49,6 +50,11 @@
         <groupId>org.jfree</groupId>
         <artifactId>jfreechart</artifactId>
         <version>${jfreechart.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.formdev</groupId>
+        <artifactId>flatlaf</artifactId>
+        <version>${flatlaf.version}</version>
       </dependency>
       <dependency>
         <groupId>nz.ac.waikato.cms.weka</groupId>
