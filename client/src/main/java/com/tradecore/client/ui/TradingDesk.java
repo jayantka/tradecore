@@ -1,8 +1,9 @@
 package com.tradecore.client.ui;
 
+import com.tradecore.bots.live.BotStats;
 import com.tradecore.client.model.MarketState;
 import com.tradecore.client.model.MyOrders;
-import com.tradecore.client.model.Portfolio;
+import com.tradecore.common.accounting.Portfolio;
 import com.tradecore.common.model.Quote;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -14,6 +15,7 @@ import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.util.List;
 import java.util.function.LongConsumer;
+import java.util.function.Supplier;
 import javax.swing.BorderFactory;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
@@ -49,15 +51,18 @@ public final class TradingDesk extends JPanel {
     private final TradeTapePanel tape = new TradeTapePanel();
     private final PositionsPanel positions = new PositionsPanel();
     private final OpenOrdersPanel openOrders;
+    private final BotsPanel botsPanel = new BotsPanel();
+    private final Supplier<List<BotStats>> bots;
     private final JTabbedPane bottomTabs = new JTabbedPane();
 
     public TradingDesk(List<String> symbols, String traderId, MarketState market, Portfolio portfolio,
-            MyOrders orders, OrderActions orderActions, LongConsumer onCancel) {
+            MyOrders orders, OrderActions orderActions, LongConsumer onCancel, Supplier<List<BotStats>> bots) {
         super(new GridBagLayout());
         this.market = market;
         this.portfolio = portfolio;
         this.orders = orders;
         this.traderId = traderId;
+        this.bots = bots;
         setBackground(Theme.APP_BG);
         setBorder(BorderFactory.createEmptyBorder(10, 10, 6, 10));
 
@@ -109,6 +114,7 @@ public final class TradingDesk extends JPanel {
         Theme.card(bottom);
         bottomTabs.addTab("Positions", positions);
         bottomTabs.addTab("Open orders", openOrders);
+        bottomTabs.addTab("Bots", botsPanel);
         bottom.add(bottomTabs, BorderLayout.CENTER);
         bottom.setPreferredSize(new Dimension(800, 230));
         add(bottom, c);
@@ -121,6 +127,10 @@ public final class TradingDesk extends JPanel {
 
     public String selectedSymbol() {
         return (String) symbolBox.getSelectedItem();
+    }
+
+    public void selectTab(int index) {
+        bottomTabs.setSelectedIndex(index);
     }
 
     public void selectSymbol(String symbol) {
@@ -167,6 +177,9 @@ public final class TradingDesk extends JPanel {
         List<MyOrders.Row> rows = orders.rows();
         openOrders.show(rows);
         bottomTabs.setTitleAt(1, rows.isEmpty() ? "Open orders" : "Open orders (" + rows.size() + ")");
+        List<BotStats> leaderboard = bots.get();
+        botsPanel.show(leaderboard);
+        bottomTabs.setTitleAt(2, leaderboard.isEmpty() ? "Bots" : "Bots (" + leaderboard.size() + ")");
     }
 
     private JPanel symbolBar() {

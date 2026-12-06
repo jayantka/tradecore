@@ -1,9 +1,10 @@
 package com.tradecore.client;
 
-import com.tradecore.client.gateway.ExchangeGateway;
+import com.tradecore.common.gateway.ExchangeGateway;
+import com.tradecore.bots.live.BotStats;
 import com.tradecore.client.model.MarketState;
 import com.tradecore.client.model.MyOrders;
-import com.tradecore.client.model.Portfolio;
+import com.tradecore.common.accounting.Portfolio;
 import com.tradecore.client.ui.Edt;
 import com.tradecore.client.ui.TradingDesk;
 import com.tradecore.client.ui.TradingDesk.Tone;
@@ -14,7 +15,9 @@ import com.tradecore.common.model.Quote;
 import com.tradecore.common.model.Side;
 import com.tradecore.common.model.Trade;
 import com.tradecore.common.protocol.OrderAck;
+import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import javax.swing.Timer;
 
 /**
@@ -30,14 +33,16 @@ public final class DeskController implements OrderActions {
     private final MarketState market = new MarketState();
     private final Portfolio portfolio;
     private final MyOrders orders = new MyOrders();
+    private final Supplier<List<BotStats>> bots;
     private final Timer refreshTimer = new Timer(REFRESH_MILLIS, e -> refreshIfDirty());
     private String traderId;
     private TradingDesk desk;
     private boolean dirty = true;
 
     /** Registers listeners; call before {@link ExchangeGateway#connect}. */
-    public DeskController(ExchangeGateway gateway, long startingCashCents) {
+    public DeskController(ExchangeGateway gateway, long startingCashCents, Supplier<List<BotStats>> bots) {
         this.gateway = gateway;
+        this.bots = bots;
         this.portfolio = new Portfolio(startingCashCents);
         Consumer<Trade> trades = Edt.onEdt(this::onTrade);
         Consumer<Quote> quotes = Edt.onEdt(quote -> {
@@ -57,7 +62,7 @@ public final class DeskController implements OrderActions {
     /** Builds the desk once logged in. Swing thread only. */
     public TradingDesk createDesk(String traderId) {
         this.traderId = traderId;
-        desk = new TradingDesk(gateway.symbols(), traderId, market, portfolio, orders, this, this::cancel);
+        desk = new TradingDesk(gateway.symbols(), traderId, market, portfolio, orders, this, this::cancel, bots);
         desk.setConnection("Connected as " + traderId + "  ·  " + gateway.description());
         refreshTimer.start();
         return desk;

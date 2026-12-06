@@ -1,4 +1,4 @@
-package com.tradecore.client.model;
+package com.tradecore.common.accounting;
 
 import com.tradecore.common.model.Side;
 import java.util.ArrayList;
@@ -22,8 +22,8 @@ public final class Portfolio {
         this.cashCents = startingCashCents;
     }
 
-    /** Applies one of the trader's own fills. */
-    public void applyFill(String symbol, Side side, long quantity, long priceCents) {
+    /** Applies one of the trader's own fills. Returns the P&amp;L this fill realized (0 if it only opened). */
+    public long applyFill(String symbol, Side side, long quantity, long priceCents) {
         if (quantity <= 0) {
             throw new IllegalArgumentException("quantity must be positive: " + quantity);
         }
@@ -37,13 +37,14 @@ public final class Portfolio {
         if (h.quantity == 0 || Long.signum(h.quantity) == Long.signum(signed)) {
             h.quantity += signed;
             h.basisCents += signed * priceCents;
-            return;
+            return 0;
         }
 
         // The fill reduces (and maybe flips) the position: realize P&L on the closed part.
         long closing = Long.signum(signed) * Math.min(Math.abs(signed), Math.abs(h.quantity));
         long removedBasis = h.basisCents * Math.abs(closing) / Math.abs(h.quantity);
-        h.realizedCents += -(closing * priceCents) - removedBasis;
+        long realized = -(closing * priceCents) - removedBasis;
+        h.realizedCents += realized;
         h.quantity += closing;
         h.basisCents -= removedBasis;
 
@@ -52,6 +53,13 @@ public final class Portfolio {
             h.quantity += opening;
             h.basisCents += opening * priceCents;
         }
+        return realized;
+    }
+
+    /** Signed share count for a symbol: positive long, negative short, 0 flat. */
+    public long quantity(String symbol) {
+        Holding h = holdings.get(symbol);
+        return h == null ? 0 : h.quantity;
     }
 
     /** Updates the price used to value an open position. */

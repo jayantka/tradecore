@@ -26,5 +26,16 @@
       <scope>runtime</scope>
     </dependency>
   </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>exec-maven-plugin</artifactId>
+        <configuration>
+          <mainClass>com.tradecore.bots.backtest.BacktestMain</mainClass>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
 
 </project>

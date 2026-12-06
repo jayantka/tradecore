@@ -1,4 +1,4 @@
-package com.tradecore.client.gateway;
+package com.tradecore.common.gateway;
 
 import com.tradecore.common.marketdata.BookListener;
 import com.tradecore.common.marketdata.QuoteListener;
