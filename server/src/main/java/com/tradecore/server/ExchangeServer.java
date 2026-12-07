@@ -46,7 +46,7 @@ public final class ExchangeServer implements AutoCloseable {
         long nextTradeId = database.read(new TradeDao()::maxTradeId) + 1;
 
         SettlementService settlement = new SettlementService(database);
-        ExchangeService service = new ExchangeService(config, accounts, settlement, usedOrderIds);
+        ExchangeService service = new ExchangeService(config, database, accounts, settlement, usedOrderIds);
         MatchingEngine engine = engines.create(service, config.symbols(), nextTradeId);
         service.attach(engine);
         SocketListener listener = new SocketListener(config.port(), service);

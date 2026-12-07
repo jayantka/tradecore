@@ -13,10 +13,8 @@ import com.tradecore.common.model.Side;
 import com.tradecore.common.model.Trade;
 import com.tradecore.common.protocol.BookEvent;
 import com.tradecore.common.protocol.CancelOrderRequest;
-import com.tradecore.common.protocol.LoginRequest;
 import com.tradecore.common.protocol.LoginResponse;
 import com.tradecore.common.protocol.OrderAck;
-import com.tradecore.common.protocol.PlaceOrderRequest;
 import com.tradecore.common.protocol.QuoteEvent;
 import com.tradecore.common.protocol.TradeEvent;
 import com.tradecore.server.db.Database;
@@ -68,8 +66,7 @@ class ExchangeServerTest {
     @Test
     void loginRegistersANewTraderWithStartingBalances() throws Exception {
         try (TestClient client = new TestClient(server.port())) {
-            client.send(new LoginRequest("alice", "pw"));
-            LoginResponse response = client.next(LoginResponse.class);
+            LoginResponse response = client.login("alice", TestClient.PASSWORD);
             assertTrue(response.ok());
             assertEquals("alice", response.traderId());
             assertEquals(List.of("AAPL", "MSFT", "NVDA", "TSLA"), response.symbols());
@@ -92,8 +89,7 @@ class ExchangeServerTest {
     @Test
     void badUsernameIsRefused() throws Exception {
         try (TestClient client = new TestClient(server.port())) {
-            client.send(new LoginRequest("no spaces allowed", "pw"));
-            assertFalse(client.next(LoginResponse.class).ok());
+            assertFalse(client.login("no spaces allowed", TestClient.PASSWORD).ok());
             assertTrue(client.awaitDisconnect());
         }
     }
@@ -110,7 +106,7 @@ class ExchangeServerTest {
     void acceptedOrderIsAcknowledgedRecordedAndHandedToTheEngine() throws Exception {
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice")) {
             LimitOrder order = new LimitOrder(101, "alice", "AAPL", Side.BUY, 10, 150_00, 1);
-            alice.send(new PlaceOrderRequest(order, new byte[] {1, 2}));
+            alice.place(order);
 
             OrderAck ack = alice.next(OrderAck.class);
             assertEquals(101, ack.orderId());
@@ -131,14 +127,14 @@ class ExchangeServerTest {
     void ordersForSomeoneElseOrWithAReusedIdAreRejected() throws Exception {
         try (TestClient mallory = TestClient.loggedIn(server.port(), "mallory");
              TestClient alice = TestClient.loggedIn(server.port(), "alice")) {
-            mallory.send(new PlaceOrderRequest(new MarketOrder(5, "alice", "AAPL", Side.SELL, 10, 1), null));
+            mallory.place(new MarketOrder(5, "alice", "AAPL", Side.SELL, 10, 1));
             OrderAck spoofed = mallory.next(OrderAck.class);
             assertFalse(spoofed.accepted());
             assertTrue(spoofed.reason().contains("you are mallory"), spoofed.reason());
 
-            alice.send(new PlaceOrderRequest(new MarketOrder(6, "alice", "AAPL", Side.SELL, 10, 1), null));
+            alice.place(new MarketOrder(6, "alice", "AAPL", Side.SELL, 10, 1));
             assertTrue(alice.next(OrderAck.class).accepted());
-            alice.send(new PlaceOrderRequest(new MarketOrder(6, "alice", "AAPL", Side.SELL, 10, 2), null));
+            alice.place(new MarketOrder(6, "alice", "AAPL", Side.SELL, 10, 2));
             OrderAck replay = alice.next(OrderAck.class);
             assertFalse(replay.accepted());
             assertTrue(replay.reason().contains("already used"), replay.reason());
@@ -152,8 +148,8 @@ class ExchangeServerTest {
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice");
              TestClient bob = TestClient.loggedIn(server.port(), "bob");
              TestClient watcher = TestClient.loggedIn(server.port(), "carol")) {
-            alice.send(new PlaceOrderRequest(new LimitOrder(1, "alice", "AAPL", Side.BUY, 10, 100_00, 1), null));
-            bob.send(new PlaceOrderRequest(new LimitOrder(2, "bob", "AAPL", Side.SELL, 10, 100_00, 2), null));
+            alice.place(new LimitOrder(1, "alice", "AAPL", Side.BUY, 10, 100_00, 1));
+            bob.place(new LimitOrder(2, "bob", "AAPL", Side.SELL, 10, 100_00, 2));
             alice.next(OrderAck.class);
             bob.next(OrderAck.class);
 
@@ -170,8 +166,7 @@ class ExchangeServerTest {
         }
         // Next login shows the settled balances.
         try (TestClient alice = new TestClient(server.port())) {
-            alice.send(new LoginRequest("alice", "pw"));
-            LoginResponse response = alice.next(LoginResponse.class);
+            LoginResponse response = alice.login("alice", TestClient.PASSWORD);
             assertEquals(10_000_00 - 1_000_00, response.cashCents());
             assertEquals(110L, response.shares().get("AAPL"));
         }
@@ -188,8 +183,7 @@ class ExchangeServerTest {
             assertEquals("AAPL", quote.quote().symbol());
         }
         try (TestClient bob = new TestClient(server.port())) {
-            bob.send(new LoginRequest("bob", "pw"));
-            assertEquals(100L, bob.next(LoginResponse.class).shares().get("AAPL"));
+            assertEquals(100L, bob.login("bob", TestClient.PASSWORD).shares().get("AAPL"));
         }
     }
 
@@ -198,7 +192,7 @@ class ExchangeServerTest {
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice");
              TestClient bob = TestClient.loggedIn(server.port(), "bob")) {
             LimitOrder order = new LimitOrder(9, "alice", "MSFT", Side.SELL, 5, 500_00, 1);
-            alice.send(new PlaceOrderRequest(order, null));
+            alice.place(order);
             alice.next(OrderAck.class);
 
             bob.send(new CancelOrderRequest("MSFT", 9));
@@ -227,7 +221,7 @@ class ExchangeServerTest {
         server = ExchangeServer.start(new ExchangeConfig(0, dir.resolve("offline.db"), defaults.referencePricesCents(),
                 1_000_00, 10), (l, s, n) -> new com.tradecore.server.engine.OfflineEngine());
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice")) {
-            alice.send(new PlaceOrderRequest(new MarketOrder(1, "alice", "AAPL", Side.BUY, 1, 1), null));
+            alice.place(new MarketOrder(1, "alice", "AAPL", Side.BUY, 1, 1));
             OrderAck ack = alice.next(OrderAck.class);
             assertFalse(ack.accepted());
             assertTrue(ack.reason().contains("not connected"));
@@ -237,13 +231,13 @@ class ExchangeServerTest {
     @Test
     void usedOrderIdsSurviveARestart() throws Exception {
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice")) {
-            alice.send(new PlaceOrderRequest(new MarketOrder(77, "alice", "AAPL", Side.BUY, 1, 1), null));
+            alice.place(new MarketOrder(77, "alice", "AAPL", Side.BUY, 1, 1));
             assertTrue(alice.next(OrderAck.class).accepted());
         }
         server.close();
         startServer();
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice")) {
-            alice.send(new PlaceOrderRequest(new MarketOrder(77, "alice", "AAPL", Side.BUY, 1, 9), null));
+            alice.place(new MarketOrder(77, "alice", "AAPL", Side.BUY, 1, 9));
             assertFalse(alice.next(OrderAck.class).accepted());
         }
     }

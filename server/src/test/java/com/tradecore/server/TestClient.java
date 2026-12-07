@@ -1,19 +1,32 @@
 package com.tradecore.server;
 
+import com.tradecore.common.model.Order;
 import com.tradecore.common.protocol.LoginRequest;
 import com.tradecore.common.protocol.LoginResponse;
 import com.tradecore.common.protocol.Message;
+import com.tradecore.common.protocol.PlaceOrderRequest;
+import com.tradecore.common.security.OrderSignatures;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.net.Socket;
+import java.security.KeyPair;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
-/** A bare protocol client for tests: object streams over a socket, received messages queued. */
+/**
+ * A bare protocol client for tests: object streams over a socket, received
+ * messages queued. It has its own RSA key pair and signs the orders it places.
+ */
 final class TestClient implements AutoCloseable {
+
+    static final String PASSWORD = "secret-pw";
+    static final KeyPair DEFAULT_KEYS = OrderSignatures.newKeyPair();
+
+    /** Clients share one key pair unless a test needs another: generating RSA keys is slow. */
+    KeyPair keys = DEFAULT_KEYS;
 
     private final Socket socket;
     private final ObjectOutputStream out;
@@ -45,12 +58,21 @@ final class TestClient implements AutoCloseable {
     /** Connects and logs in, failing the test if the login is refused. */
     static TestClient loggedIn(int port, String user) throws Exception {
         TestClient client = new TestClient(port);
-        client.send(new LoginRequest(user, "pw"));
-        LoginResponse response = client.next(LoginResponse.class);
+        LoginResponse response = client.login(user, PASSWORD);
         if (!response.ok()) {
             throw new AssertionError("login failed: " + response.reason());
         }
         return client;
+    }
+
+    LoginResponse login(String user, String password) throws Exception {
+        send(new LoginRequest(user, password, keys.getPublic().getEncoded()));
+        return next(LoginResponse.class);
+    }
+
+    /** Signs the order with this client's key and sends it. */
+    void place(Order order) throws IOException {
+        send(new PlaceOrderRequest(order, OrderSignatures.sign(order, keys.getPrivate())));
     }
 
     void send(Object message) throws IOException {
