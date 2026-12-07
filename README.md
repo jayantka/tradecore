@@ -57,7 +57,7 @@ in its terminal to stop or resume taking orders.
 (port 9090 by default). Add `--password PW`, or the client asks for one; a new user name is registered with
 it on first login. The demo bots log in under their own names with `--bot-password` (default
 `tradecore-bots`). `SocketExchangeGateway` (in `common/gateway`) is the `ExchangeGateway` behind this, and
-bots can use it directly. The desk's positions show changes since login; the exchange keeps the balances.
+bots can use it directly. The desk starts from the cash and shares the exchange holds for you.
 
 **Talking to it (client side).** Open a socket, then use object streams; send a `LoginRequest(username,
 password, publicKey)` first. The public key is `PublicKey.getEncoded()` of an RSA key pair

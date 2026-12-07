@@ -16,6 +16,7 @@ import com.tradecore.common.model.Side;
 import com.tradecore.common.model.Trade;
 import com.tradecore.common.protocol.OrderAck;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.swing.Timer;
@@ -41,12 +42,27 @@ public final class DeskController implements OrderActions {
 
     /** Registers listeners; call before {@link ExchangeGateway#connect}. */
     public DeskController(ExchangeGateway gateway, long startingCashCents, Supplier<List<BotStats>> bots) {
+        this(gateway, startingCashCents, Map.of(), bots);
+    }
+
+    /**
+     * @param startingShares shares the trader already holds (the exchange's
+     *                       balances at login), shown as positions from the start
+     */
+    public DeskController(ExchangeGateway gateway, long startingCashCents, Map<String, Long> startingShares,
+            Supplier<List<BotStats>> bots) {
         this.gateway = gateway;
         this.bots = bots;
         this.portfolio = new Portfolio(startingCashCents);
+        startingShares.forEach((symbol, quantity) -> {
+            if (quantity > 0) {
+                portfolio.addStartingShares(symbol, quantity);
+            }
+        });
         Consumer<Trade> trades = Edt.onEdt(this::onTrade);
         Consumer<Quote> quotes = Edt.onEdt(quote -> {
             market.onQuote(quote);
+            portfolio.mark(quote.symbol(), quote.lastPriceCents());
             dirty = true;
         });
         Consumer<BookSnapshot> books = Edt.onEdt(book -> {
