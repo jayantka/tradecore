@@ -18,6 +18,9 @@
     <Logger name="TRADE_AUDIT" level="info" additivity="false">
       <AppenderRef ref="TradeAudit"/>
     </Logger>
+    <!-- The engine's own trade log uses engine-local trade ids; TRADE_AUDIT above records every
+         trade with the id stored in the database, so keep the engine's copy quiet. -->
+    <Logger name="com.tradecore.audit.trades" level="warn"/>
     <Root level="info">
       <AppenderRef ref="Console"/>
     </Root>

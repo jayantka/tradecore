@@ -6,7 +6,7 @@ import com.tradecore.server.db.OrderDao;
 import com.tradecore.server.db.SettlementService;
 import com.tradecore.server.db.TradeDao;
 import com.tradecore.server.engine.MatchingEngine;
-import com.tradecore.server.engine.OfflineEngine;
+import com.tradecore.server.engine.EngineAdapter;
 import com.tradecore.server.net.SocketListener;
 import com.tradecore.server.risk.AdminConsole;
 import com.tradecore.server.risk.MarketHours;
@@ -93,9 +93,7 @@ public final class ExchangeServer implements AutoCloseable {
 
     public static void main(String[] args) throws Exception {
         ExchangeConfig config = ExchangeConfig.fromArgs(args);
-        // Swap in the engine module's adapter here once it lands.
-        MatchingEngine.Factory engines = (listener, symbols, nextTradeId) -> new OfflineEngine();
-        ExchangeServer server = start(config, engines);
+        ExchangeServer server = start(config, EngineAdapter::new);
         Runtime.getRuntime().addShutdownHook(new Thread(server::close, "shutdown"));
         LOG.info("TradeCore exchange listening on port {}, symbols {}", server.port(), config.symbols());
         new AdminConsole(server.marketHours(), System.out).start(System.in);

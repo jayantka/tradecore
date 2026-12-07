@@ -6,8 +6,8 @@ import java.util.List;
 /**
  * The server's view of the matching engine (the engine module, owned by
  * Pranav). The server only accepts, checks and settles orders; the engine
- * owns the books, matching and its own threads. An adapter in this package
- * connects the engine module's classes to this interface.
+ * owns the books, matching and its own threads. {@link EngineAdapter}
+ * connects the engine module to this interface; tests use a fake.
  *
  * <p>Both calls return at once; results arrive on the {@link EngineListener}.
  */

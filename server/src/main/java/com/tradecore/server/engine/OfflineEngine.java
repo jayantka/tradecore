@@ -3,8 +3,8 @@ package com.tradecore.server.engine;
 import com.tradecore.common.model.Order;
 
 /**
- * Used until the engine module is connected: the server starts, traders can
- * log in, and every order is refused with a clear reason.
+ * An engine that is never available: traders can log in and every order is
+ * refused with a clear reason. Useful for running the server without matching.
  */
 public final class OfflineEngine implements MatchingEngine {
 
