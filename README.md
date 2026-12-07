@@ -19,6 +19,7 @@ priority matching engine fills them, each trade settles atomically in SQLite, an
 ./mvnw -pl server exec:java          # exchange server
 ./mvnw -pl client exec:java          # Swing client + demo bots on the simulated market
 ./mvnw -pl client exec:java -Dexec.args="--no-bots"   # client without bots
+./mvnw -pl client exec:java -Dexec.args="--server localhost --user alice"   # client + bots on the real exchange
 ./mvnw -pl bots exec:java            # backtest MA crossover on data/sample/DEMO-daily.csv
 ./mvnw -pl bots exec:java -Dexec.args="--csv path/to/AAPL.csv --fast 10 --slow 40 --qty 50"
 ./mvnw -pl web spring-boot:run       # web layer: http://localhost:8080/api/health
@@ -51,6 +52,12 @@ On Windows use `mvnw.cmd` instead of `./mvnw`.
 
 `./mvnw -pl server exec:java -Dexec.args="--port 9090 --db tradecore.db"`. Type `close`, `open` or `status`
 in its terminal to stop or resume taking orders.
+
+**Client and bots on the real exchange.** Start the server, then the client with `--server HOST[:PORT]`
+(port 9090 by default). Add `--password PW`, or the client asks for one; a new user name is registered with
+it on first login. The demo bots log in under their own names with `--bot-password` (default
+`tradecore-bots`). `SocketExchangeGateway` (in `common/gateway`) is the `ExchangeGateway` behind this, and
+bots can use it directly. The desk's positions show changes since login; the exchange keeps the balances.
 
 **Talking to it (client side).** Open a socket, then use object streams; send a `LoginRequest(username,
 password, publicKey)` first. The public key is `PublicKey.getEncoded()` of an RSA key pair
