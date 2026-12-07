@@ -42,7 +42,7 @@ public final class BotRunner {
                 .add("noise-msft", new NoiseTrader("MSFT", 0.15, 100, 600, 11), connections.get())
                 .add("noise-nvda", new NoiseTrader("NVDA", 0.12, 100, 500, 31), connections.get())
                 .add("noise-tsla", new NoiseTrader("TSLA", 0.12, 100, 500, 47), connections.get())
-                .add("ml-aapl", new RegressionBot("AAPL", 100), connections.get());
+                .add("ml-aapl", RegressionBot.forLiveQuotes("AAPL", 100), connections.get());
     }
 
     public void startAll() throws IOException {

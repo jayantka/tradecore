@@ -44,11 +44,12 @@ public final class MarketMaker implements TradingStrategy {
         if (++ticksSinceQuote < requoteEveryTicks) {
             return;
         }
-        // On an empty side of the book (a fresh exchange, or after its own quote was taken),
-        // quote just around the last price instead, so there is always a market to trade in.
+        // Re-centre on the last trade price every time. Copying the current best bid and ask
+        // (our own quotes) would pin the price forever; re-centring lets each trade move it,
+        // so buyers push the price up and sellers push it down.
         long halfSpread = Math.max(1, tick.lastCents() * 5 / 10_000);
-        long bid = tick.bidCents() > 0 ? tick.bidCents() : tick.lastCents() - halfSpread;
-        long ask = tick.askCents() > 0 ? tick.askCents() : tick.lastCents() + halfSpread;
+        long bid = tick.lastCents() - halfSpread;
+        long ask = tick.lastCents() + halfSpread;
         if (bid <= 0 || ask <= bid) {
             return;
         }

@@ -75,13 +75,42 @@ class RegressionBotTest {
     }
 
     @Test
-    void ignoresTicksWhereThePriceDidNotMove() {
+    void aFlatMarketTrainsButNeverTrades() {
         RegressionBot bot = new RegressionBot("X", 100);
         RecordingSink sink = new RecordingSink(true);
         for (int i = 0; i < 500; i++) {
             bot.onTick(tick(10_000), sink);
         }
-        assertFalse(bot.isTrained(), "500 identical quotes are one sample, not 500");
+        assertTrue(bot.isTrained());
+        assertEquals(0.0, bot.lastPrediction(), 1e-12);
+        assertTrue(sink.orders.isEmpty(), "nothing to predict, so no trades");
+    }
+
+    @Test
+    void usesTheMidPriceWhenTheBookHasBothSides() {
+        assertEquals(10_050, RegressionBot.samplePrice(new MarketTick("X", 0, 9_000, 10_000, 10_100)));
+        assertEquals(9_000, RegressionBot.samplePrice(new MarketTick("X", 0, 9_000, 0, 10_100)), "no bid");
+        assertEquals(9_000, RegressionBot.samplePrice(new MarketTick("X", 0, 9_000, 9_000, 9_000)), "backtest bar");
+    }
+
+    /**
+     * Live, the last trade price can sit still for minutes. The live bot samples
+     * the mid price once every four quotes (once a second), so it still learns.
+     */
+    @Test
+    void liveBotLearnsFromTheBookEvenWhenTheLastPriceIsStuck() {
+        RegressionBot bot = RegressionBot.forLiveQuotes("X", 100);
+        RecordingSink sink = new RecordingSink(true);
+        Random random = new Random(5);
+        long mid = 10_000;
+        for (int quote = 1; quote <= 104; quote++) {
+            mid += random.nextInt(11) - 5;
+            bot.onTick(new MarketTick("X", 0, 9_999, mid - 2, mid + 2), sink);
+            if (quote == 100) {
+                assertFalse(bot.isTrained(), "25 samples after 100 quotes: not enough yet");
+            }
+        }
+        assertTrue(bot.isTrained(), "26 samples after 104 quotes (about 26 seconds live)");
     }
 
     /**

@@ -115,10 +115,13 @@ final class SymbolMatcher {
     private void handle(Command command) {
         switch (command) {
             case Submit submit -> handleSubmit(submit);
-            case Cancel cancel -> cancel.result().complete(book.cancel(cancel.orderId()));
+            case Cancel cancel -> {
+                Optional<Order> removed = book.cancel(cancel.orderId());
+                refreshSnapshots();
+                cancel.result().complete(removed);
+            }
             case Stop stop -> throw new IllegalStateException("Stop is handled by run()");
         }
-        refreshSnapshots();
     }
 
     private void handleSubmit(Submit submit) {
@@ -136,6 +139,9 @@ final class SymbolMatcher {
                     trade.sellOrderId(), trade.sellerId());
             tradeSink.onTrade(trade);
         }
+        // Publish the new book before completing the future, so whoever waits on it
+        // and then reads quote() or book() never sees the book from before this order.
+        refreshSnapshots();
         submit.result().complete(result);
     }
 
