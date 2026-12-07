@@ -22,7 +22,7 @@ priority matching engine fills them, each trade settles atomically in SQLite, an
 ./mvnw -pl client exec:java -Dexec.args="--server localhost --user alice"   # client + bots on the real exchange
 ./mvnw -pl bots exec:java            # backtest MA crossover on data/sample/DEMO-daily.csv
 ./mvnw -pl bots exec:java -Dexec.args="--csv path/to/AAPL.csv --fast 10 --slow 40 --qty 50"
-./mvnw -pl web spring-boot:run       # web layer: http://localhost:8080/api/health
+./mvnw -pl web spring-boot:run       # web dashboard: http://localhost:8080 (start the server first)
 ```
 
 On Windows use `mvnw.cmd` instead of `./mvnw`.
@@ -37,6 +37,20 @@ On Windows use `mvnw.cmd` instead of `./mvnw`.
 | `client` | Swing GUI: order book, candlestick charts, portfolio, P&L | Jayant |
 | `bots` | `TradingStrategy` bots, backtesting (ML bot: Pranav) | Jayant |
 | `web` | Spring Boot REST endpoints and servlet dashboard | Jayant |
+
+## Web dashboard
+
+`./mvnw -pl web spring-boot:run`, then open http://localhost:8080. It watches the exchange on `localhost:9090` for live
+quotes and order books, and reads `tradecore.db` for trades, candles and the leaderboard. It can start before or after
+the server, and reconnects if the server restarts. To point it somewhere else, use for example
+`-Dspring-boot.run.arguments="--tradecore.exchange.port=9191 --tradecore.db=/path/to/tradecore.db"`.
+
+- `/dashboard`: the servlet page (tickers, candles, order book, leaderboard, time and sales), refreshed every second.
+- `/api/quotes`, `/api/quotes/{symbol}`, `/api/book/{symbol}`, `/api/trades?symbol=&limit=`,
+  `/api/candles/{symbol}?seconds=5&count=60`, `/api/leaderboard?limit=20`, `/api/symbols`, `/api/health`.
+  Prices are in cents.
+- The leaderboard ranks everyone who has traded by trading P&L: cash from sales minus cash paid, plus net shares
+  bought at the last price.
 
 ## Bots and backtesting
 
