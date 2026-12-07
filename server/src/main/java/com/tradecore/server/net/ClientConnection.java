@@ -13,6 +13,7 @@ import java.io.ObjectOutputStream;
 import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.security.PublicKey;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -41,6 +42,7 @@ public final class ClientConnection implements AutoCloseable {
     private final BlockingQueue<Message> outbound = new ArrayBlockingQueue<>(OUTBOUND_CAPACITY);
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile String traderId;
+    private volatile PublicKey signingKey;
 
     ClientConnection(long id, Socket socket, RequestHandler handler) {
         this.id = id;
@@ -72,6 +74,15 @@ public final class ClientConnection implements AutoCloseable {
 
     public long id() {
         return id;
+    }
+
+    /** The public key this client logged in with; its orders must verify against it. */
+    public PublicKey signingKey() {
+        return signingKey;
+    }
+
+    public void setSigningKey(PublicKey key) {
+        this.signingKey = key;
     }
 
     /**

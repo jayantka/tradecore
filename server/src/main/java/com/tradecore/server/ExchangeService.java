@@ -22,16 +22,26 @@ import com.tradecore.common.protocol.TradeEvent;
 import com.tradecore.server.account.AccountBook;
 import com.tradecore.server.account.AccountSnapshot;
 import com.tradecore.server.account.ClearingHouse;
+import com.tradecore.common.security.OrderSignatures;
+import com.tradecore.server.db.Database;
 import com.tradecore.server.db.OrderRecord;
 import com.tradecore.server.db.SettlementService;
+import com.tradecore.server.db.TraderDao;
 import com.tradecore.server.db.TraderRecord;
 import com.tradecore.server.engine.EngineListener;
 import com.tradecore.server.engine.MatchingEngine;
 import com.tradecore.server.net.ClientConnection;
 import com.tradecore.server.net.RequestHandler;
 import com.tradecore.server.net.SessionRegistry;
+import com.tradecore.server.security.LoginThrottle;
+import com.tradecore.server.security.PasswordHasher;
+import java.security.GeneralSecurityException;
+import java.security.PublicKey;
+import java.sql.SQLException;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
@@ -47,8 +57,13 @@ public final class ExchangeService implements RequestHandler, EngineListener {
 
     private static final Logger LOG = LoggerFactory.getLogger(ExchangeService.class);
     private static final Pattern TRADER_ID = Pattern.compile("[A-Za-z0-9._-]{1,32}");
+    static final int MIN_PASSWORD_LENGTH = 4;
 
     private final ExchangeConfig config;
+    private final Database database;
+    private final TraderDao traders = new TraderDao();
+    private final PasswordHasher hasher = new PasswordHasher();
+    private final LoginThrottle throttle = new LoginThrottle();
     private final AccountBook accounts;
     private final SettlementService settlement;
     private final ClearingHouse clearing;
@@ -60,9 +75,10 @@ public final class ExchangeService implements RequestHandler, EngineListener {
     private final Object registration = new Object();
     private volatile MatchingEngine engine;
 
-    public ExchangeService(ExchangeConfig config, AccountBook accounts, SettlementService settlement,
-            Collection<Long> usedOrderIds) {
+    public ExchangeService(ExchangeConfig config, Database database, AccountBook accounts,
+            SettlementService settlement, Collection<Long> usedOrderIds) {
         this.config = config;
+        this.database = database;
         this.accounts = accounts;
         this.settlement = settlement;
         this.clearing = new ClearingHouse(accounts, settlement);
@@ -80,20 +96,76 @@ public final class ExchangeService implements RequestHandler, EngineListener {
 
     // ---- requests from clients (each on that client's reader thread) ----
 
+    /**
+     * Checks the password (registering the trader on first login) and binds the
+     * client's public key to the connection. Unknown user and wrong password get
+     * the same answer, so a failed login does not reveal which names exist.
+     */
     @Override
     public LoginResponse login(ClientConnection connection, LoginRequest request) {
         String traderId = request.username() == null ? "" : request.username().strip();
         if (!TRADER_ID.matcher(traderId).matches()) {
             return LoginResponse.rejected("username must be 1 to 32 letters, digits, '.', '_' or '-'");
         }
-        synchronized (registration) {
-            if (!accounts.exists(traderId)) {
-                register(traderId);
-            }
+        char[] password = request.password() == null ? new char[0] : request.password().toCharArray();
+        if (password.length < MIN_PASSWORD_LENGTH) {
+            return LoginResponse.rejected("password must be at least " + MIN_PASSWORD_LENGTH + " characters");
         }
+        PublicKey key;
+        try {
+            key = OrderSignatures.decodePublicKey(request.publicKey());
+        } catch (GeneralSecurityException e) {
+            return LoginResponse.rejected("a valid RSA public key is required to sign orders");
+        }
+        if (throttle.isLocked(traderId)) {
+            return LoginResponse.rejected("too many failed logins; try again in a minute");
+        }
+        try {
+            synchronized (registration) {
+                Optional<TraderRecord> existing = database.read(c -> traders.findById(c, traderId));
+                if (existing.isEmpty()) {
+                    register(traderId, password, key);
+                } else if (!authenticate(existing.get(), password, key)) {
+                    throttle.recordFailure(traderId);
+                    LOG.warn("Failed login for {} from client {}", traderId, connection.id());
+                    return LoginResponse.rejected("wrong username or password");
+                }
+            }
+        } catch (SQLException e) {
+            LOG.error("Login for {} failed", traderId, e);
+            return LoginResponse.rejected("exchange database unavailable");
+        } finally {
+            Arrays.fill(password, '\0');
+        }
+        throttle.recordSuccess(traderId);
+        connection.setSigningKey(key);
         sessions.add(traderId, connection);
         AccountSnapshot account = accounts.snapshot(traderId).orElseThrow();
         return LoginResponse.accepted(traderId, config.symbols(), account.cashCents(), account.shares());
+    }
+
+    /** Verifies the password and stores the login's public key if it is new. Caller holds the registration lock. */
+    private boolean authenticate(TraderRecord trader, char[] password, PublicKey key) {
+        TraderRecord updated = trader;
+        if (trader.passwordHash() == null) {
+            // Created before passwords were required: the first password used becomes the password.
+            byte[] salt = hasher.newSalt();
+            updated = new TraderRecord(trader.traderId(), salt, hasher.hash(password, salt), trader.publicKey(),
+                    trader.cashCents(), trader.createdMillis());
+        } else if (!hasher.matches(password, trader.passwordSalt(), trader.passwordHash())) {
+            return false;
+        }
+        byte[] encodedKey = key.getEncoded();
+        if (!Arrays.equals(updated.publicKey(), encodedKey)) {
+            if (updated.publicKey() != null) {
+                LOG.info("Trader {} logged in with a new signing key; replacing the old one", trader.traderId());
+            }
+            updated = updated.withPublicKey(encodedKey);
+        }
+        if (updated != trader) {
+            settlement.updateTrader(updated).join();
+        }
+        return true;
     }
 
     @Override
@@ -111,10 +183,12 @@ public final class ExchangeService implements RequestHandler, EngineListener {
         sessions.remove(connection);
     }
 
-    private void register(String traderId) {
+    private void register(String traderId, char[] password, PublicKey key) {
+        byte[] salt = hasher.newSalt();
+        TraderRecord trader = new TraderRecord(traderId, salt, hasher.hash(password, salt), key.getEncoded(),
+                config.startingCashCents(), System.currentTimeMillis());
+        settlement.createTrader(trader, config.startingHoldings()).join();
         accounts.open(traderId, config.startingCashCents(), config.startingHoldings());
-        settlement.createTrader(new TraderRecord(traderId, null, null, null, config.startingCashCents(),
-                System.currentTimeMillis()), config.startingHoldings()).join();
         LOG.info("Registered new trader {}", traderId);
     }
 
@@ -144,6 +218,9 @@ public final class ExchangeService implements RequestHandler, EngineListener {
         if (!order.getTraderId().equals(connection.traderId())) {
             throw new InvalidOrderException("order is for " + order.getTraderId() + ", you are "
                     + connection.traderId());
+        }
+        if (!OrderSignatures.verify(order, request.signature(), connection.signingKey())) {
+            throw new InvalidOrderException("order signature does not verify");
         }
         if (!engine.isAvailable()) {
             throw new MarketClosedException("matching engine is not connected");
