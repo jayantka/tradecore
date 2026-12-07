@@ -1,6 +1,7 @@
 package com.tradecore.bots.live;
 
 import com.tradecore.bots.TradingStrategy;
+import com.tradecore.bots.ml.RegressionBot;
 import com.tradecore.bots.strategy.MarketMaker;
 import com.tradecore.bots.strategy.MovingAverageCrossover;
 import com.tradecore.bots.strategy.NoiseTrader;
@@ -24,14 +25,15 @@ public final class BotRunner {
         return this;
     }
 
-    /** The demo line-up: one market maker, two trend followers and two noise traders. */
+    /** The demo line-up: one market maker, two trend followers, two noise traders and the ML bot. */
     public static BotRunner demoFleet(Supplier<ExchangeGateway> connections) {
         return new BotRunner()
                 .add("mm-aapl", new MarketMaker("AAPL", 100, 500, 8), connections.get())
                 .add("trend-nvda", new MovingAverageCrossover("NVDA", 20, 80, 200), connections.get())
                 .add("trend-tsla", new MovingAverageCrossover("TSLA", 30, 120, 100), connections.get())
                 .add("noise-msft", new NoiseTrader("MSFT", 0.15, 100, 600, 11), connections.get())
-                .add("noise-aapl", new NoiseTrader("AAPL", 0.10, 80, 400, 23), connections.get());
+                .add("noise-aapl", new NoiseTrader("AAPL", 0.10, 80, 400, 23), connections.get())
+                .add("ml-aapl", new RegressionBot("AAPL", 100), connections.get());
     }
 
     public void startAll() throws IOException {

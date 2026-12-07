@@ -1,6 +1,7 @@
 package com.tradecore.bots.backtest;
 
 import com.tradecore.bots.TradingStrategy;
+import com.tradecore.bots.ml.RegressionBot;
 import com.tradecore.bots.strategy.MovingAverageCrossover;
 import com.tradecore.bots.strategy.NoiseTrader;
 import java.nio.file.Path;
@@ -12,7 +13,7 @@ import java.util.Locale;
  *
  * <pre>
  * --csv data/sample/DEMO-daily.csv   daily bars (Date,Open,High,Low,Close,Volume)
- * --strategy ma|noise                default ma
+ * --strategy ma|noise|ml             default ma (ml = Weka regression bot)
  * --fast 20 --slow 50                moving-average windows (ma)
  * --qty 100                          shares per trade
  * --cash 100000                      starting cash in dollars
@@ -36,8 +37,9 @@ public final class BacktestMain {
             case "ma" -> new MovingAverageCrossover(symbol, Integer.parseInt(option(args, "--fast", "20")),
                     Integer.parseInt(option(args, "--slow", "50")), qty);
             case "noise" -> new NoiseTrader(symbol, 0.2, qty, qty * 5, 7);
+            case "ml" -> new RegressionBot(symbol, qty);
             default -> throw new IllegalArgumentException("unknown strategy '" + kind
-                    + "' (use ma or noise; the market maker needs live quotes, not daily bars)");
+                    + "' (use ma, noise or ml; the market maker needs live quotes, not daily bars)");
         };
 
         List<HistoricalBar> bars = CsvBars.load(csv);
