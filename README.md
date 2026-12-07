@@ -64,12 +64,11 @@ quotes and books are broadcast as `TradeEvent`, `QuoteEvent` and `BookEvent`.
 listed symbol, at most 100,000 shares, limit within 20% of the last trade, value at most $10M, unused id,
 then the cash (buys) or shares (sells, no shorting) are held until the order fills or closes.
 
-**Plugging in the engine.** The server talks to `server/.../engine/MatchingEngine` (`submit`, `cancel`)
-and receives `EngineListener` callbacks (`onTrade`, `onQuote`, `onBook`, `onOrderClosed`,
-`onCancelRejected`). Write a small adapter from the engine module to that interface and pass it to
-`ExchangeServer.start` in `ExchangeServer.main`; until then the server runs with `OfflineEngine` and refuses
-orders. Contract: call `onOrderClosed` after an order's last trade, never before; start trade ids at the
-`nextTradeId` given to the factory.
+**The engine inside the server.** The server talks to its own `server/.../engine/MatchingEngine` interface;
+`EngineAdapter` connects it to the engine module. The adapter works out when a resting order has filled,
+turns a market order's `cancelledQuantity` into an expiry (releasing its held cash), and renumbers the
+engine's trade ids to continue after those in the database, so restarts never reuse one. Server tests use a
+fake engine; `EngineIntegrationTest` runs the real one.
 
 **Storage and logs.** SQLite tables `traders` (salted SHA-256 password, public key, cash), `holdings`,
 `orders` (with signatures) and `trades`. Every order decision and trade is also written to
@@ -102,7 +101,8 @@ engine.cancel("AAPL", orderId).thenAccept(removed -> ...);                     /
 - **The server assigns order ids**; they must be unique per symbol while an order rests.
 - `MatchResult.cancelledQuantity()` is the part of a market order that found no liquidity: release its held funds.
 - Listeners run on engine threads, so keep them quick and hand database or socket work to another thread.
-- Every trade is logged to the `com.tradecore.audit.trades` logger; route it to a file in the server's `log4j2.xml`.
+- Every trade is logged to the `com.tradecore.audit.trades` logger. The server keeps it quiet and writes its own
+  `TRADE_AUDIT` log instead, with the trade ids stored in the database.
 
 ## Open decisions (week 1)
 
