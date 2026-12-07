@@ -1,7 +1,7 @@
 package com.tradecore.client.ui;
 
-import com.tradecore.client.model.Portfolio;
-import com.tradecore.client.model.PositionView;
+import com.tradecore.common.accounting.Portfolio;
+import com.tradecore.common.accounting.PositionView;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.FlowLayout;

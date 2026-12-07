@@ -1,4 +1,4 @@
-package com.tradecore.client.model;
+package com.tradecore.common.accounting;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
