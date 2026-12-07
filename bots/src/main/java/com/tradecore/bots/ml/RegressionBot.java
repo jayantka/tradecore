@@ -24,8 +24,12 @@ import weka.core.SelectedTag;
  * fraction of recent volatility, hold {@code quantity} shares; if it is that
  * far negative, sell back to flat. In between, keep the current position.
  *
- * <p>A new sample is taken only when the last price moves, so repeated live
- * quotes with no trade in between do not flood the training set with zeros.
+ * <p><b>Sampling.</b> The bot takes one price sample every
+ * {@code ticksPerSample} ticks. In a backtest each tick is a daily bar, so it
+ * samples every tick. Live quotes arrive four times a second but the last
+ * trade price can sit still for minutes, so the live bot ({@link #forLiveQuotes})
+ * samples once a second and uses the mid price between best bid and best ask,
+ * which moves whenever the order book does.
  */
 public final class RegressionBot implements TradingStrategy {
 
@@ -38,12 +42,14 @@ public final class RegressionBot implements TradingStrategy {
     private final int retrainEvery;
     private final double entryVolatilityFraction;
     private final int cooldownTicks;
+    private final int ticksPerSample;
 
     private final List<Long> prices = new ArrayList<>();
     private final Instances schema;
     private LinearRegression model;
     private int samplesSinceTraining;
     private int ticksSinceOrder;
+    private long ticks;
     private double lastPrediction;
 
     /**
@@ -53,11 +59,12 @@ public final class RegressionBot implements TradingStrategy {
      * @param retrainEvery            new samples between retrains
      * @param entryVolatilityFraction act only when |prediction| exceeds this fraction of recent volatility
      * @param cooldownTicks           ticks to wait after an order before sending another
+     * @param ticksPerSample          ticks per price sample (1 = every tick)
      */
     public RegressionBot(String symbol, long quantity, int window, int trainingSize, int retrainEvery,
-            double entryVolatilityFraction, int cooldownTicks) {
+            double entryVolatilityFraction, int cooldownTicks, int ticksPerSample) {
         if (quantity <= 0 || trainingSize < 20 || retrainEvery <= 0 || cooldownTicks < 0
-                || entryVolatilityFraction < 0) {
+                || entryVolatilityFraction < 0 || ticksPerSample <= 0) {
             throw new IllegalArgumentException("bad RegressionBot settings");
         }
         this.symbol = symbol;
@@ -67,13 +74,29 @@ public final class RegressionBot implements TradingStrategy {
         this.retrainEvery = retrainEvery;
         this.entryVolatilityFraction = entryVolatilityFraction;
         this.cooldownTicks = cooldownTicks;
+        this.ticksPerSample = ticksPerSample;
         this.schema = emptyDataset();
         this.ticksSinceOrder = cooldownTicks;
     }
 
-    /** Sensible defaults: 10-price window, train on the last 200 samples, retrain every 20. */
+    /** Samples every tick; for backtests on daily bars. */
+    public RegressionBot(String symbol, long quantity, int window, int trainingSize, int retrainEvery,
+            double entryVolatilityFraction, int cooldownTicks) {
+        this(symbol, quantity, window, trainingSize, retrainEvery, entryVolatilityFraction, cooldownTicks, 1);
+    }
+
+    /** Backtest defaults: 10-bar window, train on the last 200 bars, retrain every 20. */
     public RegressionBot(String symbol, long quantity) {
         this(symbol, quantity, 10, 200, 20, 0.15, 4);
+    }
+
+    /**
+     * Live defaults for quotes every 250 ms: one sample a second, a 5-sample
+     * window, trains after about 30 seconds, retrains every 10 seconds, and
+     * waits 2 seconds after an order before sending another.
+     */
+    public static RegressionBot forLiveQuotes(String symbol, long quantity) {
+        return new RegressionBot(symbol, quantity, 5, 120, 10, 0.15, 8, 4);
     }
 
     @Override
@@ -89,8 +112,11 @@ public final class RegressionBot implements TradingStrategy {
     @Override
     public void onTick(MarketTick tick, OrderSink orders) {
         ticksSinceOrder++;
-        long price = tick.lastCents();
-        if (price <= 0 || (!prices.isEmpty() && prices.get(prices.size() - 1) == price)) {
+        if (++ticks % ticksPerSample != 0) {
+            return;
+        }
+        long price = samplePrice(tick);
+        if (price <= 0) {
             return;
         }
         addPrice(price);
@@ -131,6 +157,14 @@ public final class RegressionBot implements TradingStrategy {
 
     public boolean isTrained() {
         return model != null;
+    }
+
+    /** Mid price when the book has both sides, otherwise the last trade price. */
+    static long samplePrice(MarketTick tick) {
+        if (tick.bidCents() > 0 && tick.askCents() > tick.bidCents()) {
+            return Math.round((tick.bidCents() + tick.askCents()) / 2.0);
+        }
+        return tick.lastCents();
     }
 
     // ---- model ----
