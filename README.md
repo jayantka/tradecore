@@ -56,6 +56,26 @@ On Windows use `mvnw.cmd` instead of `./mvnw`.
 - **Swing updates go through `SwingUtilities.invokeLater`.** Never touch components from a socket or timer thread.
 - Work on a branch (`feat/<name>` or `fix/<name>`), open a PR to `main`, and keep CI green.
 
+## Using the matching engine (server)
+
+```java
+MatchingEngine engine = new MatchingEngine(List.of("AAPL", "MSFT", "TSLA"));
+engine.addTradeListener(trade -> settlementQueue.add(trade));        // runs on the symbol's matching thread
+engine.addQuoteListener(quote -> broadcast(new QuoteEvent(quote)));  // every 250 ms, market-data thread
+engine.addBookListener(book -> broadcast(new BookEvent(book)));
+engine.start();
+
+engine.submit(order).whenComplete((result, error) -> sendAck(result, error)); // safe from any thread
+engine.cancel("AAPL", orderId).thenAccept(removed -> ...);                     // Optional<Order>
+```
+
+- `submit` throws `MarketClosedException` before `start()` or after `close()`, and `InvalidOrderException`
+  for an unlisted symbol. A duplicate order id fails that order's future with `InvalidOrderException`.
+- **The server assigns order ids**; they must be unique per symbol while an order rests.
+- `MatchResult.cancelledQuantity()` is the part of a market order that found no liquidity: release its held funds.
+- Listeners run on engine threads, so keep them quick and hand database or socket work to another thread.
+- Every trade is logged to the `com.tradecore.audit.trades` logger; route it to a file in the server's `log4j2.xml`.
+
 ## Open decisions (week 1)
 
 - [ ] Review and freeze the `common` model and protocol messages
