@@ -112,7 +112,7 @@ class SecurityTest {
     @Test
     void unsignedForgedAndTamperedOrdersAreRejected() throws Exception {
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice")) {
-            LimitOrder order = new LimitOrder(1, "alice", "AAPL", Side.BUY, 10, 100_00, 1);
+            LimitOrder order = new LimitOrder(1, "alice", "AAPL", Side.BUY, 10, 230_00, 1);
 
             alice.send(new PlaceOrderRequest(order, null));
             assertRejectedForSignature(alice.next(OrderAck.class));
@@ -121,7 +121,7 @@ class SecurityTest {
             assertRejectedForSignature(alice.next(OrderAck.class));
 
             byte[] signedForTen = OrderSignatures.sign(order, alice.keys.getPrivate());
-            LimitOrder thousand = new LimitOrder(1, "alice", "AAPL", Side.BUY, 1_000, 100_00, 1);
+            LimitOrder thousand = new LimitOrder(1, "alice", "AAPL", Side.BUY, 1_000, 230_00, 1);
             alice.send(new PlaceOrderRequest(thousand, signedForTen));
             assertRejectedForSignature(alice.next(OrderAck.class));
 

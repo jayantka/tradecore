@@ -8,6 +8,7 @@ import com.tradecore.common.model.BookSnapshot;
 import com.tradecore.common.model.LimitOrder;
 import com.tradecore.common.model.MarketOrder;
 import com.tradecore.common.model.Order;
+import com.tradecore.common.model.Prices;
 import com.tradecore.common.model.Quote;
 import com.tradecore.common.model.Trade;
 import com.tradecore.common.protocol.BookEvent;
@@ -33,6 +34,7 @@ import com.tradecore.server.engine.MatchingEngine;
 import com.tradecore.server.net.ClientConnection;
 import com.tradecore.server.net.RequestHandler;
 import com.tradecore.server.net.SessionRegistry;
+import com.tradecore.server.risk.RiskChecker;
 import com.tradecore.server.security.LoginThrottle;
 import com.tradecore.server.security.PasswordHasher;
 import java.security.GeneralSecurityException;
@@ -56,6 +58,8 @@ import org.slf4j.LoggerFactory;
 public final class ExchangeService implements RequestHandler, EngineListener {
 
     private static final Logger LOG = LoggerFactory.getLogger(ExchangeService.class);
+    /** Audit trail of every order decision and trade; log4j2.xml routes it to logs/trade-audit.log. */
+    private static final Logger AUDIT = LoggerFactory.getLogger("TRADE_AUDIT");
     private static final Pattern TRADER_ID = Pattern.compile("[A-Za-z0-9._-]{1,32}");
     static final int MIN_PASSWORD_LENGTH = 4;
 
@@ -67,6 +71,7 @@ public final class ExchangeService implements RequestHandler, EngineListener {
     private final AccountBook accounts;
     private final SettlementService settlement;
     private final ClearingHouse clearing;
+    private final RiskChecker risk;
     private final SessionRegistry sessions = new SessionRegistry();
     /** Every order id ever accepted; a reused id is refused. */
     private final Set<Long> usedOrderIds = ConcurrentHashMap.newKeySet();
@@ -76,9 +81,10 @@ public final class ExchangeService implements RequestHandler, EngineListener {
     private volatile MatchingEngine engine;
 
     public ExchangeService(ExchangeConfig config, Database database, AccountBook accounts,
-            SettlementService settlement, Collection<Long> usedOrderIds) {
+            SettlementService settlement, RiskChecker risk, Collection<Long> usedOrderIds) {
         this.config = config;
         this.database = database;
+        this.risk = risk;
         this.accounts = accounts;
         this.settlement = settlement;
         this.clearing = new ClearingHouse(accounts, settlement);
@@ -198,10 +204,12 @@ public final class ExchangeService implements RequestHandler, EngineListener {
         try {
             accept(connection, request);
         } catch (TradeCoreException e) {
-            LOG.info("Rejected order {} from {}: {}", orderId, connection.traderId(), e.getMessage());
+            AUDIT.info("REJECTED order={} trader={} reason=\"{}\" ({})", orderId, connection.traderId(),
+                    e.getMessage(), e.getClass().getSimpleName());
             connection.send(new OrderAck(orderId, false, e.getMessage()));
             return;
         }
+        AUDIT.info("ACCEPTED {} trader={}", order, order.getTraderId());
         openOrders.put(orderId, order);
         settlement.recordOrder(OrderRecord.accepted(order, request.signature()));
         connection.send(new OrderAck(orderId, true, "accepted"));
@@ -209,8 +217,10 @@ public final class ExchangeService implements RequestHandler, EngineListener {
     }
 
     /**
-     * Every check an order must pass before the exchange takes it. Throws with
-     * the reason the client sees; on success the order id is reserved.
+     * Every check an order must pass before the exchange takes it: well formed,
+     * the sender's own, correctly signed, market open, within risk limits, a
+     * fresh id, and affordable. Throws with the reason the client sees; on
+     * success the id is used and the order's cash or shares are held.
      */
     private void accept(ClientConnection connection, PlaceOrderRequest request) throws TradeCoreException {
         Order order = request.order();
@@ -225,8 +235,15 @@ public final class ExchangeService implements RequestHandler, EngineListener {
         if (!engine.isAvailable()) {
             throw new MarketClosedException("matching engine is not connected");
         }
+        risk.checkOrder(order);
         if (!usedOrderIds.add(order.getOrderId())) {
             throw new InvalidOrderException("order id " + order.getOrderId() + " was already used");
+        }
+        try {
+            risk.reserve(order);
+        } catch (InsufficientFundsException e) {
+            usedOrderIds.remove(order.getOrderId()); // never recorded, so the id may be used again
+            throw e;
         }
     }
 
@@ -276,8 +293,13 @@ public final class ExchangeService implements RequestHandler, EngineListener {
         } catch (InsufficientFundsException e) {
             // Not broadcast: a trade that cannot settle never happened for the clients.
             LOG.error("Trade {} not settled and not published: {}", trade.tradeId(), e.getMessage());
+            AUDIT.error("UNSETTLED trade={} reason=\"{}\"", trade.tradeId(), e.getMessage());
             return;
         }
+        risk.onTrade(trade);
+        AUDIT.info("TRADE id={} {} qty={} price={} buyer={} (order {}) seller={} (order {})", trade.tradeId(),
+                trade.symbol(), trade.quantity(), Prices.format(trade.priceCents()),
+                trade.buyerId(), trade.buyOrderId(), trade.sellerId(), trade.sellOrderId());
         sessions.broadcast(new TradeEvent(trade));
     }
 
@@ -294,6 +316,9 @@ public final class ExchangeService implements RequestHandler, EngineListener {
     @Override
     public void onOrderClosed(Order order, CloseReason reason) {
         openOrders.remove(order.getOrderId());
+        accounts.release(order.getOrderId());
+        AUDIT.info("CLOSED order={} trader={} reason={} filled={}/{}", order.getOrderId(), order.getTraderId(),
+                reason, order.getFilledQuantity(), order.getQuantity());
         switch (reason) {
             case FILLED -> { }
             case CANCELLED -> {
