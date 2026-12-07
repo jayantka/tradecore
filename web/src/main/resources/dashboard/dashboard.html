@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TradeCore Market</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #151a21; --panel-2: #1b212a; --line: #262d37;
+    --text: #e6edf3; --muted: #8b949e; --faint: #5c6670;
+    --up: #3fb950; --down: #f85149; --accent: #58a6ff;
+    --up-soft: rgba(63, 185, 80, .14); --down-soft: rgba(248, 81, 73, .14);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .up { color: var(--up); } .down { color: var(--down); } .muted { color: var(--muted); }
+
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px;
+           padding: 14px 24px; border-bottom: 1px solid var(--line); }
+  .brand { display: flex; align-items: baseline; gap: 10px; }
+  .brand b { font-size: 18px; letter-spacing: .2px; }
+  .brand span { color: var(--muted); }
+  .status { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+          background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  .pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--down); }
+  .pill.ok i { background: var(--up); }
+  #clock { color: var(--muted); font-size: 12px; }
+
+  main { padding: 20px 24px 28px; display: grid; gap: 16px; max-width: 1440px; margin: 0 auto; }
+  .tickers { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .ticker { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+            cursor: pointer; text-align: left; color: inherit; font: inherit; transition: border-color .15s; }
+  .ticker:hover { border-color: #3a4450; }
+  .ticker.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .ticker .top { display: flex; justify-content: space-between; align-items: baseline; }
+  .ticker .sym { font-weight: 600; letter-spacing: .3px; }
+  .ticker .last { font-size: 22px; margin: 4px 0 2px; }
+  .ticker .meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+
+  .grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; }
+  .col { display: grid; gap: 16px; align-content: start; min-width: 0; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+  .panel h2 { margin: 0; padding: 12px 14px; font-size: 13px; font-weight: 600; color: var(--muted);
+              border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+  .panel h2 em { font-style: normal; color: var(--text); }
+  .chart-wrap { position: relative; height: 340px; padding: 8px 4px 4px 8px; }
+  canvas { width: 100%; height: 100%; display: block; }
+  .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--faint); }
+
+  .book { display: grid; grid-template-columns: 1fr 1fr; }
+  .book > div:first-child { border-right: 1px solid var(--line); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 6px 14px; text-align: right; white-space: nowrap; }
+  th { color: var(--faint); font-weight: 500; font-size: 12px; }
+  th:first-child, td:first-child { text-align: left; }
+  tbody tr + tr td { border-top: 1px solid #1d232b; }
+  .depth td { position: relative; }
+  .depth .bar { position: absolute; top: 2px; bottom: 2px; right: 0; z-index: 0; border-radius: 2px; }
+  .depth td > span { position: relative; z-index: 1; }
+  .bids .bar { background: var(--up-soft); } .asks .bar { background: var(--down-soft); }
+  .scroll { max-height: 360px; overflow-y: auto; }
+  th.trader, td.trader { text-align: left; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+  .scroll { overflow-x: auto; }
+  .rank { color: var(--faint); width: 28px; }
+  .placeholder td { color: var(--faint); text-align: center !important; padding: 18px; }
+
+  @media (max-width: 960px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 560px) {
+    header, main { padding-left: 16px; padding-right: 16px; }
+    th, td { padding: 6px 8px; }
+    .chart-wrap { height: 260px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><b>TradeCore</b><span>Market dashboard</span></div>
+  <div class="status">
+    <span id="exchange-pill" class="pill{{exchangeClass}}"><i></i><span>{{exchangeText}}</span></span>
+    <span id="db-pill" class="pill{{dbClass}}"><i></i><span>{{dbText}}</span></span>
+    <span id="clock" class="num"></span>
+  </div>
+</header>
+
+<main>
+  <section class="tickers" id="tickers">{{tickers}}</section>
+
+  <div class="grid">
+    <div class="col">
+      <section class="panel">
+        <h2><span><em id="chart-symbol">{{symbol}}</em> · 5-second candles</span><span id="chart-range" class="num"></span></h2>
+        <div class="chart-wrap"><canvas id="chart"></canvas><div class="empty" id="chart-empty">No trades yet</div></div>
+      </section>
+      <section class="panel">
+        <h2><span>Order book · <em id="book-symbol">{{symbol}}</em></span><span id="spread" class="num"></span></h2>
+        <div class="book">
+          <div><table class="depth bids"><thead><tr><th>Orders</th><th>Size</th><th>Bid</th></tr></thead><tbody id="bids"></tbody></table></div>
+          <div><table class="depth asks"><thead><tr><th>Ask</th><th>Size</th><th>Orders</th></tr></thead><tbody id="asks"></tbody></table></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="panel">
+        <h2><span>Leaderboard</span><span>trading P&amp;L</span></h2>
+        <div class="scroll">
+          <table><thead><tr><th>#</th><th class="trader">Trader</th><th>P&amp;L</th><th>Trades</th></tr></thead>
+            <tbody id="leaders">{{leaders}}</tbody></table>
+        </div>
+      </section>
+      <section class="panel">
+        <h2><span>Time &amp; sales</span><span>all symbols</span></h2>
+        <div class="scroll">
+          <table><thead><tr><th>Time</th><th>Symbol</th><th>Price</th><th>Qty</th></tr></thead>
+            <tbody id="tape">{{trades}}</tbody></table>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script>
+(() => {
+  let symbol = {{symbolJson}};
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const money = c => c ? (c < 0 ? '-$' : '$') + (Math.abs(c) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : '—';
+  const signed = c => (c > 0 ? '+' : c < 0 ? '-' : '') + '$' + (Math.abs(c) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const tone = v => v > 0 ? 'up' : v < 0 ? 'down' : 'muted';
+  const time = ms => new Date(ms).toLocaleTimeString('en-GB');
+  const json = url => fetch(url, {cache: 'no-store'}).then(r => r.ok ? r.json() : null).catch(() => null);
+
+  function renderTickers(quotes) {
+    if (!quotes || !quotes.length) return;
+    if (!quotes.some(q => q.symbol === symbol)) symbol = quotes[0].symbol;
+    $('tickers').innerHTML = quotes.map(q => `
+      <button class="ticker${q.symbol === symbol ? ' selected' : ''}" data-symbol="${esc(q.symbol)}">
+        <div class="top"><span class="sym">${esc(q.symbol)}</span>
+          <span class="num ${tone(q.changeCents)}">${q.openCents ? signed(q.changeCents) + ' (' + (q.changePercent > 0 ? '+' : '') + q.changePercent.toFixed(2) + '%)' : ''}</span></div>
+        <div class="last num">${money(q.lastCents)}</div>
+        <div class="meta num"><span>${money(q.bidCents)} × ${money(q.askCents)}</span><span>vol ${q.volume.toLocaleString('en-US')}</span></div>
+      </button>`).join('');
+  }
+
+  function renderBook(book) {
+    const rows = (levels, side) => {
+      const list = (levels || []).slice(0, 10);
+      const max = Math.max(1, ...list.map(l => l.quantity));
+      if (!list.length) return '<tr class="placeholder"><td colspan="3">Empty</td></tr>';
+      return list.map(l => {
+        const bar = `<div class="bar" style="width:${(l.quantity / max * 100).toFixed(1)}%;${side === 'asks' ? 'left:0;right:auto' : ''}"></div>`;
+        return side === 'bids'
+          ? `<tr><td class="num muted">${l.orderCount}</td><td class="num">${l.quantity.toLocaleString('en-US')}</td><td class="num up">${bar}<span>${money(l.priceCents)}</span></td></tr>`
+          : `<tr><td class="num down">${bar}<span>${money(l.priceCents)}</span></td><td class="num">${l.quantity.toLocaleString('en-US')}</td><td class="num muted">${l.orderCount}</td></tr>`;
+      }).join('');
+    };
+    $('bids').innerHTML = rows(book && book.bids, 'bids');
+    $('asks').innerHTML = rows(book && book.asks, 'asks');
+    const bid = book && book.bids && book.bids[0], ask = book && book.asks && book.asks[0];
+    $('spread').textContent = bid && ask ? 'spread ' + money(ask.priceCents - bid.priceCents) : '';
+  }
+
+  function renderLeaders(rows) {
+    if (!rows) return;
+    $('leaders').innerHTML = rows.length ? rows.map(r => `<tr>
+      <td class="rank num">${r.rank}</td><td class="trader" title="${esc(r.traderId)}">${esc(r.traderId)}</td>
+      <td class="num ${tone(r.pnlCents)}">${signed(r.pnlCents)}</td>      <td class="num muted">${r.trades.toLocaleString('en-US')}</td></tr>`).join('')
+      : '<tr class="placeholder"><td colspan="4">No trades yet</td></tr>';
+  }
+
+  function renderTape(rows) {
+    if (!rows) return;
+    $('tape').innerHTML = rows.length ? rows.map(t => `<tr>
+      <td class="num muted">${time(t.timestampMillis)}</td><td>${esc(t.symbol)}</td>
+      <td class="num">${money(t.priceCents)}</td>
+      <td class="num">${t.quantity.toLocaleString('en-US')}</td></tr>`).join('')
+      : '<tr class="placeholder"><td colspan="4">No trades yet</td></tr>';
+  }
+
+  function renderChart(candles) {
+    const canvas = $('chart'), box = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    canvas.width = box.width * dpr; canvas.height = box.height * dpr;
+    const g = canvas.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, box.width, box.height);
+    $('chart-empty').style.display = candles && candles.length ? 'none' : 'grid';
+    if (!candles || !candles.length) { $('chart-range').textContent = ''; return; }
+
+    const css = getComputedStyle(document.documentElement);
+    const up = css.getPropertyValue('--up'), down = css.getPropertyValue('--down');
+    const axisW = 70, volH = 50, top = 8, w = box.width - axisW, h = box.height - volH - top - 18;
+    let lo = Math.min(...candles.map(c => c.lowCents)), hi = Math.max(...candles.map(c => c.highCents));
+    const pad = Math.max(1, (hi - lo) * 0.08); lo -= pad; hi += pad;
+    const y = p => top + (hi - p) / (hi - lo) * h;
+    const slots = 60, step = w / slots, body = Math.max(2, step * 0.62);
+    const maxVol = Math.max(1, ...candles.map(c => c.volume));
+
+    g.font = '11px ui-monospace, Menlo, monospace'; g.textBaseline = 'middle';
+    for (let i = 0; i <= 4; i++) {
+      const p = lo + (hi - lo) * i / 4, yy = y(p);
+      g.strokeStyle = '#1f262f'; g.beginPath(); g.moveTo(0, yy); g.lineTo(w, yy); g.stroke();
+      g.fillStyle = '#5c6670'; g.fillText(money(Math.round(p)), w + 8, yy);
+    }
+    const shown = candles.slice(-slots), offset = slots - shown.length;
+    shown.forEach((c, i) => {
+      const x = (offset + i + 0.5) * step, color = c.closeCents >= c.openCents ? up : down;
+      g.strokeStyle = color; g.fillStyle = color;
+      g.beginPath(); g.moveTo(x, y(c.highCents)); g.lineTo(x, y(c.lowCents)); g.stroke();
+      const y1 = y(Math.max(c.openCents, c.closeCents)), y2 = y(Math.min(c.openCents, c.closeCents));
+      g.fillRect(x - body / 2, y1, body, Math.max(1, y2 - y1));
+      g.globalAlpha = 0.35;
+      const vh = c.volume / maxVol * (volH - 6);
+      g.fillRect(x - body / 2, box.height - vh - 2, body, vh);
+      g.globalAlpha = 1;
+    });
+    const last = shown[shown.length - 1].closeCents, ly = y(last);
+    g.setLineDash([3, 3]); g.strokeStyle = '#58a6ff'; g.beginPath(); g.moveTo(0, ly); g.lineTo(w, ly); g.stroke(); g.setLineDash([]);
+    g.fillStyle = '#58a6ff'; g.fillRect(w + 2, ly - 9, axisW - 4, 18);
+    g.fillStyle = '#0d1117'; g.fillText(money(last), w + 8, ly);
+    $('chart-range').textContent = 'L ' + money(Math.min(...shown.map(c => c.lowCents))) + '  H ' + money(Math.max(...shown.map(c => c.highCents)));
+  }
+
+  function renderStatus(health) {
+    const ex = health && health.exchange, db = health && health.database;
+    $('exchange-pill').className = 'pill' + (ex && ex.connected ? ' ok' : '');
+    $('exchange-pill').lastElementChild.textContent = ex ? (ex.connected ? 'Exchange ' + ex.address : 'Exchange offline') : 'Web server offline';
+    $('db-pill').className = 'pill' + (db && db.found ? ' ok' : '');
+    $('db-pill').lastElementChild.textContent = db && db.found ? 'Database' : 'No database';
+  }
+
+  async function refreshFast() {
+    const s = encodeURIComponent(symbol);
+    const [quotes, book, candles, trades] = await Promise.all([
+      json('/api/quotes'), json('/api/book/' + s), json('/api/candles/' + s + '?seconds=5&count=60'), json('/api/trades?limit=30')]);
+    renderTickers(quotes); renderBook(book); renderChart(candles); renderTape(trades);
+  }
+  async function refreshSlow() {
+    const [leaders, health] = await Promise.all([json('/api/leaderboard?limit=20'), json('/api/health')]);
+    renderLeaders(leaders); renderStatus(health);
+  }
+
+  $('tickers').addEventListener('click', e => {
+    const card = e.target.closest('.ticker');
+    if (!card) return;
+    symbol = card.dataset.symbol;
+    $('chart-symbol').textContent = $('book-symbol').textContent = symbol;
+    history.replaceState(null, '', '?symbol=' + encodeURIComponent(symbol));
+    document.querySelectorAll('.ticker').forEach(t => t.classList.toggle('selected', t === card));
+    refreshFast();
+  });
+  setInterval(() => { $('clock').textContent = new Date().toLocaleTimeString('en-GB'); }, 1000);
+  window.addEventListener('resize', () => refreshFast());
+  refreshFast(); refreshSlow();
+  setInterval(refreshFast, 1000);
+  setInterval(refreshSlow, 2500);
+})();
+</script>
+</body>
+</html>
