@@ -303,9 +303,19 @@ public final class ExchangeService implements RequestHandler, EngineListener {
         sessions.broadcast(new TradeEvent(trade));
     }
 
+    /**
+     * Broadcasts a quote, stamped with the time it is sent. The engine stamps a
+     * quote with the time its book last changed and re-publishes it every 250 ms,
+     * so on a quiet book the stamp would stay old and clients that skip stale
+     * quotes (the bots skip anything over 2 s) would never act. Before a
+     * symbol's first trade the engine's last price is 0; the reference price is
+     * sent instead, so clients and bots have a price to start from.
+     */
     @Override
     public void onQuote(Quote quote) {
-        sessions.broadcast(new QuoteEvent(quote));
+        long last = quote.lastPriceCents() > 0 ? quote.lastPriceCents() : risk.lastPriceCents(quote.symbol());
+        sessions.broadcast(new QuoteEvent(new Quote(quote.symbol(), quote.bestBidCents(), quote.bestAskCents(), last,
+                quote.volume(), System.currentTimeMillis())));
     }
 
     @Override

@@ -21,6 +21,12 @@
       <artifactId>engine</artifactId>
     </dependency>
     <dependency>
+      <!-- Tests only: run the demo bots against a real server. -->
+      <groupId>com.tradecore</groupId>
+      <artifactId>bots</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
       <groupId>org.xerial</groupId>
       <artifactId>sqlite-jdbc</artifactId>
     </dependency>

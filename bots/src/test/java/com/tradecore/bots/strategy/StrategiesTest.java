@@ -54,6 +54,19 @@ class StrategiesTest {
     }
 
     @Test
+    void marketMakerQuotesAroundTheLastPriceWhenTheBookIsEmpty() {
+        MarketMaker mm = new MarketMaker("X", 50, 500, 1);
+        RecordingSink sink = new RecordingSink(false);
+        mm.onTick(new com.tradecore.bots.MarketTick("X", 0, 23_450, 0, 0), sink); // half spread: 0.05% = 11 cents
+        assertEquals(List.of(new Order(1, "BUY_LMT", 50, 23_439), new Order(2, "SELL_LMT", 50, 23_461)), sink.orders);
+        mm.onTick(new com.tradecore.bots.MarketTick("X", 1, 23_450, 23_440, 0), sink); // only the ask side empty
+        assertEquals(new Order(3, "BUY_LMT", 50, 23_440), sink.orders.get(2));
+        assertEquals(new Order(4, "SELL_LMT", 50, 23_461), sink.orders.get(3));
+        mm.onTick(new com.tradecore.bots.MarketTick("X", 2, 0, 0, 0), sink);
+        assertEquals(4, sink.orders.size(), "no price at all: no quotes");
+    }
+
+    @Test
     void marketMakerStopsBuyingAtInventoryLimit() {
         MarketMaker mm = new MarketMaker("X", 50, 100, 1);
         RecordingSink sink = new RecordingSink(false);
