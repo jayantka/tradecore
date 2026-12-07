@@ -105,7 +105,7 @@ class ExchangeServerTest {
     @Test
     void acceptedOrderIsAcknowledgedRecordedAndHandedToTheEngine() throws Exception {
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice")) {
-            LimitOrder order = new LimitOrder(101, "alice", "AAPL", Side.BUY, 10, 150_00, 1);
+            LimitOrder order = new LimitOrder(101, "alice", "AAPL", Side.BUY, 10, 230_00, 1);
             alice.place(order);
 
             OrderAck ack = alice.next(OrderAck.class);
@@ -118,7 +118,7 @@ class ExchangeServerTest {
             Database db = Database.open(dir.resolve("exchange.db"));
             OrderRecord stored = db.read(c -> new OrderDao().findById(c, 101L)).orElseThrow();
             assertEquals(OrderRecord.Status.OPEN, stored.status());
-            assertEquals(150_00, stored.limitPriceCents());
+            assertEquals(230_00, stored.limitPriceCents());
         }
         startServer();
     }
@@ -148,26 +148,26 @@ class ExchangeServerTest {
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice");
              TestClient bob = TestClient.loggedIn(server.port(), "bob");
              TestClient watcher = TestClient.loggedIn(server.port(), "carol")) {
-            alice.place(new LimitOrder(1, "alice", "AAPL", Side.BUY, 10, 100_00, 1));
-            bob.place(new LimitOrder(2, "bob", "AAPL", Side.SELL, 10, 100_00, 2));
+            alice.place(new LimitOrder(1, "alice", "AAPL", Side.BUY, 10, 230_00, 1));
+            bob.place(new LimitOrder(2, "bob", "AAPL", Side.SELL, 10, 230_00, 2));
             alice.next(OrderAck.class);
             bob.next(OrderAck.class);
 
-            Trade trade = new Trade(engine.nextTradeId, "AAPL", 1, 2, "alice", "bob", 100_00, 10, 3);
+            Trade trade = new Trade(engine.nextTradeId, "AAPL", 1, 2, "alice", "bob", 230_00, 10, 3);
             engine.listener.onTrade(trade);
-            engine.listener.onQuote(new Quote("AAPL", 99_00, 101_00, 100_00, 10, 4));
+            engine.listener.onQuote(new Quote("AAPL", 99_00, 101_00, 230_00, 10, 4));
             engine.listener.onBook(new BookSnapshot("AAPL", List.of(), List.of(), 4));
 
             for (TestClient client : List.of(alice, bob, watcher)) {
                 assertEquals(trade, client.next(TradeEvent.class).trade());
-                assertEquals(100_00, client.next(QuoteEvent.class).quote().lastPriceCents());
+                assertEquals(230_00, client.next(QuoteEvent.class).quote().lastPriceCents());
                 assertEquals("AAPL", client.next(BookEvent.class).book().symbol());
             }
         }
         // Next login shows the settled balances.
         try (TestClient alice = new TestClient(server.port())) {
             LoginResponse response = alice.login("alice", TestClient.PASSWORD);
-            assertEquals(10_000_00 - 1_000_00, response.cashCents());
+            assertEquals(10_000_00 - 2_300_00, response.cashCents());
             assertEquals(110L, response.shares().get("AAPL"));
         }
     }

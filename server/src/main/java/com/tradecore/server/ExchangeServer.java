@@ -8,6 +8,10 @@ import com.tradecore.server.db.TradeDao;
 import com.tradecore.server.engine.MatchingEngine;
 import com.tradecore.server.engine.OfflineEngine;
 import com.tradecore.server.net.SocketListener;
+import com.tradecore.server.risk.AdminConsole;
+import com.tradecore.server.risk.MarketHours;
+import com.tradecore.server.risk.RiskChecker;
+import com.tradecore.server.risk.RiskLimits;
 import java.io.IOException;
 import java.sql.SQLException;
 import java.util.List;
@@ -28,9 +32,11 @@ public final class ExchangeServer implements AutoCloseable {
     private final MatchingEngine engine;
     private final SocketListener listener;
     private final ExchangeService service;
+    private final MarketHours hours;
 
     private ExchangeServer(SettlementService settlement, MatchingEngine engine, SocketListener listener,
-            ExchangeService service) {
+            ExchangeService service, MarketHours hours) {
+        this.hours = hours;
         this.settlement = settlement;
         this.engine = engine;
         this.listener = listener;
@@ -40,17 +46,28 @@ public final class ExchangeServer implements AutoCloseable {
     /** Opens the database, loads accounts, starts the engine and begins listening. */
     public static ExchangeServer start(ExchangeConfig config, MatchingEngine.Factory engines)
             throws IOException, SQLException {
+        return start(config, RiskLimits.defaults(), engines);
+    }
+
+    public static ExchangeServer start(ExchangeConfig config, RiskLimits limits, MatchingEngine.Factory engines)
+            throws IOException, SQLException {
         Database database = Database.open(config.databaseFile());
+        int expired = database.inTransaction(new OrderDao()::expireAllOpen);
+        if (expired > 0) {
+            LOG.info("Expired {} orders left open by the last run", expired);
+        }
         AccountBook accounts = AccountBook.load(database);
+        MarketHours hours = new MarketHours(true);
+        RiskChecker risk = new RiskChecker(limits, hours, accounts, config.referencePricesCents());
         List<Long> usedOrderIds = database.read(new OrderDao()::findAllIds);
         long nextTradeId = database.read(new TradeDao()::maxTradeId) + 1;
 
         SettlementService settlement = new SettlementService(database);
-        ExchangeService service = new ExchangeService(config, database, accounts, settlement, usedOrderIds);
+        ExchangeService service = new ExchangeService(config, database, accounts, settlement, risk, usedOrderIds);
         MatchingEngine engine = engines.create(service, config.symbols(), nextTradeId);
         service.attach(engine);
         SocketListener listener = new SocketListener(config.port(), service);
-        return new ExchangeServer(settlement, engine, listener, service);
+        return new ExchangeServer(settlement, engine, listener, service, hours);
     }
 
     public int port() {
@@ -59,6 +76,10 @@ public final class ExchangeServer implements AutoCloseable {
 
     ExchangeService service() {
         return service;
+    }
+
+    public MarketHours marketHours() {
+        return hours;
     }
 
     /** Stops accepting, disconnects clients, stops the engine, then drains the settlement queue. */
@@ -77,5 +98,7 @@ public final class ExchangeServer implements AutoCloseable {
         ExchangeServer server = start(config, engines);
         Runtime.getRuntime().addShutdownHook(new Thread(server::close, "shutdown"));
         LOG.info("TradeCore exchange listening on port {}, symbols {}", server.port(), config.symbols());
+        new AdminConsole(server.marketHours(), System.out).start(System.in);
+        LOG.info("Type 'close' to stop taking orders, 'open' to resume, 'status' to check");
     }
 }

@@ -83,6 +83,17 @@ public final class OrderDao extends JdbcDao<OrderRecord, Long> {
         }
     }
 
+    /**
+     * Marks every still-open order EXPIRED. Run at start-up: the engine's books
+     * live in memory, so orders open when the server stopped are gone.
+     */
+    public int expireAllOpen(Connection connection) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "UPDATE orders SET status = 'EXPIRED' WHERE status = 'OPEN'")) {
+            return statement.executeUpdate();
+        }
+    }
+
     /** Adds a fill to an order, marking it FILLED once nothing is left. */
     public void addFill(Connection connection, long orderId, long quantity) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
