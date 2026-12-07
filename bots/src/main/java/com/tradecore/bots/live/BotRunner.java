@@ -25,14 +25,23 @@ public final class BotRunner {
         return this;
     }
 
-    /** The demo line-up: one market maker, two trend followers, two noise traders and the ML bot. */
+    /**
+     * The demo line-up: a market maker and a noise trader on every symbol, so
+     * each one always has a market and keeps trading, plus two trend followers
+     * and the ML bot.
+     */
     public static BotRunner demoFleet(Supplier<ExchangeGateway> connections) {
         return new BotRunner()
                 .add("mm-aapl", new MarketMaker("AAPL", 100, 500, 8), connections.get())
+                .add("mm-msft", new MarketMaker("MSFT", 100, 500, 8), connections.get())
+                .add("mm-nvda", new MarketMaker("NVDA", 100, 500, 8), connections.get())
+                .add("mm-tsla", new MarketMaker("TSLA", 100, 500, 8), connections.get())
                 .add("trend-nvda", new MovingAverageCrossover("NVDA", 20, 80, 200), connections.get())
                 .add("trend-tsla", new MovingAverageCrossover("TSLA", 30, 120, 100), connections.get())
-                .add("noise-msft", new NoiseTrader("MSFT", 0.15, 100, 600, 11), connections.get())
                 .add("noise-aapl", new NoiseTrader("AAPL", 0.10, 80, 400, 23), connections.get())
+                .add("noise-msft", new NoiseTrader("MSFT", 0.15, 100, 600, 11), connections.get())
+                .add("noise-nvda", new NoiseTrader("NVDA", 0.12, 100, 500, 31), connections.get())
+                .add("noise-tsla", new NoiseTrader("TSLA", 0.12, 100, 500, 47), connections.get())
                 .add("ml-aapl", new RegressionBot("AAPL", 100), connections.get());
     }
 

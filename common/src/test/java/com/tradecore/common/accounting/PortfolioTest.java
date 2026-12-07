@@ -64,4 +64,30 @@ class PortfolioTest {
         assertEquals(1_020_000, portfolio.cashCents());
         assertEquals(portfolio.realizedPnlCents() + portfolio.unrealizedPnlCents(), portfolio.totalPnlCents());
     }
+
+    @Test
+    void startingSharesAreCostedAtTheFirstPriceSeen() {
+        portfolio.addStartingShares("AAPL", 1_000);
+        assertEquals(1_000, portfolio.quantity("AAPL"));
+        assertEquals(1_000_000, portfolio.equityCents(), "no price yet");
+        assertEquals(0, portfolio.totalPnlCents());
+
+        portfolio.mark("AAPL", 20_000);
+        assertEquals(1_000_000 + 1_000 * 20_000, portfolio.equityCents());
+        assertEquals(20_000, portfolio.positions().get(0).avgCostCents());
+        assertEquals(0, portfolio.totalPnlCents());
+
+        portfolio.mark("AAPL", 20_100);
+        assertEquals(1_000 * 100, portfolio.unrealizedPnlCents());
+    }
+
+    @Test
+    void sellingStartingSharesIsNotAShort() {
+        portfolio.addStartingShares("AAPL", 1_000);
+        portfolio.applyFill("AAPL", Side.SELL, 100, 20_000); // first price seen: the fill
+        assertEquals(900, portfolio.quantity("AAPL"));
+        assertEquals(0, portfolio.realizedPnlCents());
+        assertEquals(1_000_000 + 100 * 20_000, portfolio.cashCents());
+        assertEquals(0, portfolio.totalPnlCents());
+    }
 }

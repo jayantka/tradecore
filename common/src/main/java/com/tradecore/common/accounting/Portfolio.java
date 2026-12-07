@@ -10,6 +10,9 @@ import java.util.TreeMap;
  * Cash, positions and P&amp;L for one trader, built from their own fills.
  * Handles long and short positions with average-cost accounting. All amounts
  * are in cents.
+ *
+ * <p>Shares held before the first fill (see {@link #addStartingShares}) are
+ * valued at the first price seen for the symbol, so P&amp;L counts from there.
  */
 public final class Portfolio {
 
@@ -22,6 +25,23 @@ public final class Portfolio {
         this.cashCents = startingCashCents;
     }
 
+    /**
+     * Adds shares the trader already holds, such as the exchange's balances at
+     * login. Their cost is the first price later seen for the symbol (a mark or
+     * a fill), so they start at zero P&amp;L.
+     */
+    public void addStartingShares(String symbol, long quantity) {
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("quantity must be positive: " + quantity);
+        }
+        Holding h = holdings.computeIfAbsent(symbol, s -> new Holding());
+        if (h.quantity != 0) {
+            throw new IllegalStateException("already holding " + symbol);
+        }
+        h.quantity = quantity;
+        h.unpricedShares = quantity;
+    }
+
     /** Applies one of the trader's own fills. Returns the P&amp;L this fill realized (0 if it only opened). */
     public long applyFill(String symbol, Side side, long quantity, long priceCents) {
         if (quantity <= 0) {
@@ -30,9 +50,7 @@ public final class Portfolio {
         Holding h = holdings.computeIfAbsent(symbol, s -> new Holding());
         long signed = side == Side.BUY ? quantity : -quantity;
         cashCents -= signed * priceCents;
-        if (h.markCents == 0) {
-            h.markCents = priceCents;
-        }
+        h.price(priceCents);
 
         if (h.quantity == 0 || Long.signum(h.quantity) == Long.signum(signed)) {
             h.quantity += signed;
@@ -66,6 +84,7 @@ public final class Portfolio {
     public void mark(String symbol, long priceCents) {
         Holding h = holdings.get(symbol);
         if (h != null && priceCents > 0) {
+            h.price(priceCents);
             h.markCents = priceCents;
         }
     }
@@ -78,7 +97,7 @@ public final class Portfolio {
         return cashCents;
     }
 
-    /** Cash plus the market value of every position. */
+    /** Cash plus the market value of every position (unpriced starting shares count as 0). */
     public long equityCents() {
         long equity = cashCents;
         for (Holding h : holdings.values()) {
@@ -95,8 +114,9 @@ public final class Portfolio {
         return holdings.values().stream().mapToLong(Holding::unrealizedCents).sum();
     }
 
+    /** Realized plus unrealized; for a portfolio with no starting shares this is equity minus starting cash. */
     public long totalPnlCents() {
-        return equityCents() - startingCashCents;
+        return realizedPnlCents() + unrealizedPnlCents();
     }
 
     /** Every symbol the trader has traded, in symbol order. */
@@ -113,9 +133,22 @@ public final class Portfolio {
         long basisCents;
         long realizedCents;
         long markCents;
+        /** Starting shares still waiting for a price to set their cost. */
+        long unpricedShares;
+
+        /** The first price seen values any starting shares and sets the mark. */
+        void price(long priceCents) {
+            if (unpricedShares != 0) {
+                basisCents += unpricedShares * priceCents;
+                unpricedShares = 0;
+            }
+            if (markCents == 0) {
+                markCents = priceCents;
+            }
+        }
 
         long unrealizedCents() {
-            return quantity * markCents - basisCents;
+            return unpricedShares != 0 ? 0 : quantity * markCents - basisCents;
         }
     }
 }

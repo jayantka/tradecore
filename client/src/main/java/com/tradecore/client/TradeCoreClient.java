@@ -72,7 +72,13 @@ public final class TradeCoreClient {
     private static void runOnExchange(String[] args, String user, String server) {
         int colon = server.lastIndexOf(':');
         String host = colon < 0 ? server : server.substring(0, colon);
-        int port = colon < 0 ? Message.DEFAULT_PORT : Integer.parseInt(server.substring(colon + 1));
+        int port;
+        try {
+            port = colon < 0 ? Message.DEFAULT_PORT : Integer.parseInt(server.substring(colon + 1));
+        } catch (NumberFormatException e) {
+            showConnectError(new IOException("bad port in --server " + server + " (use HOST or HOST:PORT)"));
+            return;
+        }
         String given = option(args, "--password", null);
         char[] password = given != null ? given.toCharArray() : askPassword(user);
         if (password == null) {
@@ -89,14 +95,15 @@ public final class TradeCoreClient {
             showConnectError(e);
             return;
         }
-        // The exchange keeps this trader's cash; positions on the desk are the changes since login.
+        // Start the desk from the exchange's balances, so positions and equity match the account.
         long cash = gateway.login().cashCents();
         LOG.info("Connected as {} ({}), cash {} cents, holdings {}", traderId, gateway.description(), cash,
                 gateway.login().shares());
 
         BotRunner bots = hasFlag(args, "--no-bots") ? new BotRunner()
                 : BotRunner.demoFleet(() -> new SocketExchangeGateway(host, port, botPassword));
-        DeskController controller = new DeskController(gateway, cash, bots::leaderboard);
+        DeskController controller = new DeskController(gateway, cash, gateway.login().shares(),
+                bots::leaderboard);
         try {
             bots.startAll();
         } catch (IOException e) {
@@ -128,7 +135,8 @@ public final class TradeCoreClient {
     }
 
     private static void showConnectError(IOException e) {
-        LOG.error("Could not connect", e);
+        LOG.error("Could not connect: {}", e.getMessage());
+        LOG.debug("Connect failure", e);
         JOptionPane.showMessageDialog(null, "Could not connect: " + e.getMessage(), "TradeCore",
                 JOptionPane.ERROR_MESSAGE);
     }
