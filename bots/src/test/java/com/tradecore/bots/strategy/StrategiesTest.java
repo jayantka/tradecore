@@ -67,6 +67,21 @@ class StrategiesTest {
     }
 
     @Test
+    void marketMakerCancelsAPartlyFilledQuoteWhenItRequotes() {
+        MarketMaker mm = new MarketMaker("X", 100, 500, 1);
+        RecordingSink sink = new RecordingSink(false);
+        mm.onTick(tick(1000), sink); // bid #1, ask #2
+        mm.onFill(new com.tradecore.bots.Fill("X", com.tradecore.common.model.Side.BUY, 60, 999, 1, 0), sink);
+        mm.onFill(new com.tradecore.bots.Fill("X", com.tradecore.common.model.Side.SELL, 100, 1001, 2, 0), sink);
+        mm.onTick(tick(1000), sink);
+        assertEquals(List.of(1L), sink.cancels, "the 40 unfilled shares of bid #1 are cancelled; ask #2 is gone");
+        mm.onFill(new com.tradecore.bots.Fill("X", com.tradecore.common.model.Side.BUY, 60, 999, 3, 0), sink);
+        mm.onFill(new com.tradecore.bots.Fill("X", com.tradecore.common.model.Side.BUY, 40, 999, 3, 0), sink);
+        mm.onTick(tick(1000), sink);
+        assertEquals(List.of(1L, 4L), sink.cancels, "fully filled bid #3 is not cancelled; open ask #4 is");
+    }
+
+    @Test
     void marketMakerStopsBuyingAtInventoryLimit() {
         MarketMaker mm = new MarketMaker("X", 50, 100, 1);
         RecordingSink sink = new RecordingSink(false);
