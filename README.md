@@ -19,10 +19,11 @@ priority matching engine fills them, each trade settles atomically in SQLite, an
 ./mvnw -pl server exec:java          # exchange server
 ./mvnw -pl client exec:java          # Swing client + demo bots on the simulated market
 ./mvnw -pl client exec:java -Dexec.args="--no-bots"   # client without bots
-./mvnw -pl client exec:java -Dexec.args="--server localhost --user alice"   # client + bots on the real exchange
+./mvnw -pl client exec:java -Dexec.args="--server localhost"   # sign-in window, then client + bots on the real exchange
 ./mvnw -pl bots exec:java            # backtest MA crossover on data/sample/DEMO-daily.csv
 ./mvnw -pl bots exec:java -Dexec.args="--csv path/to/AAPL.csv --fast 10 --slow 40 --qty 50"
 ./mvnw -pl web spring-boot:run       # web dashboard: http://localhost:8080 (start the server first)
+java -jar web/target/web-0.1.0-SNAPSHOT.jar   # the same dashboard from the packaged jar (after ./mvnw install)
 ```
 
 On Windows use `mvnw.cmd` instead of `./mvnw`.
@@ -68,10 +69,16 @@ the server, and reconnects if the server restarts. To point it somewhere else, u
 in its terminal to stop or resume taking orders.
 
 **Client and bots on the real exchange.** Start the server, then the client with `--server HOST[:PORT]`
-(port 9090 by default). Add `--password PW`, or the client asks for one; a new user name is registered with
-it on first login. The demo bots log in under their own names with `--bot-password` (default
+(port 9090 by default). The demo bots log in under their own names with `--bot-password` (default
 `tradecore-bots`). `SocketExchangeGateway` (in `common/gateway`) is the `ExchangeGateway` behind this, and
 bots can use it directly. The desk starts from the cash and shares the exchange holds for you.
+
+**Accounts, sign-in and sign-out.** The client opens with a sign-in window (server, username, password).
+A new username is registered on first sign-in with $100,000 and 1,000 shares of each symbol; usernames are 1 to 32
+letters, digits, `.`, `_` or `-`, and passwords at least 4 characters. Five wrong passwords lock the account for a
+minute. The window title shows who is signed in, and **File → Sign Out / Switch User…** (⇧⌘L / Shift+Ctrl+L)
+closes the desk and returns to the sign-in window; open orders stay on the exchange and the demo bots keep trading.
+Passing both `--user` and `--password` signs in without the window (handy for scripts).
 
 **Talking to it (client side).** Open a socket, then use object streams; send a `LoginRequest(username,
 password, publicKey)` first. The public key is `PublicKey.getEncoded()` of an RSA key pair
@@ -130,4 +137,4 @@ engine.cancel("AAPL", orderId).thenAccept(removed -> ...);                     /
 - [ ] Review and freeze the `common` model and protocol messages
 - [x] Which bytes an order signature covers, and how clients register their public keys (see Exchange server)
 - [x] Database schema: traders, holdings, orders, trades (`server/src/main/resources/db/schema.sql`)
-- [ ] Listed symbols and starting cash and shares for the demo
+- [x] Listed symbols and starting cash and shares for the demo (AAPL, MSFT, NVDA, TSLA; $100,000 and 1,000 shares each)
