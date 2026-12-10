@@ -6,10 +6,13 @@ import com.tradecore.bots.OrderSink;
 import com.tradecore.bots.TradingStrategy;
 
 /**
- * Liquidity provider: keeps a bid at the best bid and an ask at the best ask,
- * earning the spread when both sides trade. Stops quoting the side that would
- * push its inventory past the limit. When a side of the book is empty it quotes
- * that side 0.05% from the last price.
+ * Liquidity provider: every few ticks it cancels its quotes and re-quotes a bid
+ * and an ask 0.05% either side of the last trade price, earning the spread when
+ * both sides trade. Stops quoting the side that would push its inventory past
+ * the limit.
+ *
+ * <p>A quote that is only partly filled stays in the book, so it is tracked
+ * until all of it has traded and cancelled with the other quote otherwise.
  */
 public final class MarketMaker implements TradingStrategy {
 
@@ -19,6 +22,8 @@ public final class MarketMaker implements TradingStrategy {
     private final int requoteEveryTicks;
     private long bidId;
     private long askId;
+    private long bidRemaining;
+    private long askRemaining;
     private int ticksSinceQuote;
 
     public MarketMaker(String symbol, long quoteSize, long maxInventory, int requoteEveryTicks) {
@@ -58,18 +63,28 @@ public final class MarketMaker implements TradingStrategy {
         long position = orders.position(symbol);
         if (position + quoteSize <= maxInventory) {
             bidId = orders.buyLimit(symbol, quoteSize, bid);
+            bidRemaining = quoteSize;
         }
         if (position - quoteSize >= -maxInventory) {
             askId = orders.sellLimit(symbol, quoteSize, ask);
+            askRemaining = quoteSize;
         }
     }
 
     @Override
     public void onFill(Fill fill, OrderSink orders) {
-        if (fill.orderId() == bidId) {
-            bidId = 0;
-        } else if (fill.orderId() == askId) {
-            askId = 0;
+        // Forget a quote only once all of it has traded; a partly filled quote is still
+        // in the book and must be cancelled at the next re-quote.
+        if (bidId != 0 && fill.orderId() == bidId) {
+            bidRemaining -= fill.quantity();
+            if (bidRemaining <= 0) {
+                bidId = 0;
+            }
+        } else if (askId != 0 && fill.orderId() == askId) {
+            askRemaining -= fill.quantity();
+            if (askRemaining <= 0) {
+                askId = 0;
+            }
         }
     }
 
