@@ -1,0 +1,24 @@
+# Symbols the exchange lists, one per line: SYMBOL,REFERENCE_PRICE (dollars).
+# The reference price is only where trading starts in this simulation, not a live quote.
+# Use it with: ./mvnw -pl server exec:java -Dexec.args="--symbols data/symbols.csv"
+# Delete tradecore.db (or use a new --db) when you change the list, so new traders get shares of every symbol.
+AAPL,234.50
+MSFT,418.20
+NVDA,182.75
+TSLA,346.10
+AMZN,221.30
+GOOGL,192.40
+META,612.80
+NFLX,905.60
+AMD,138.90
+INTC,21.75
+JPM,243.10
+GS,580.25
+V,312.40
+MA,525.70
+KO,63.20
+PEP,151.90
+WMT,92.40
+DIS,111.80
+NKE,74.60
+UBER,71.30

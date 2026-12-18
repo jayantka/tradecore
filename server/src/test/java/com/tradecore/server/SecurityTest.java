@@ -14,6 +14,7 @@ import com.tradecore.common.protocol.LoginResponse;
 import com.tradecore.common.protocol.OrderAck;
 import com.tradecore.common.protocol.PlaceOrderRequest;
 import com.tradecore.common.security.OrderSignatures;
+import com.tradecore.common.security.SealedSecret;
 import com.tradecore.server.db.Database;
 import com.tradecore.server.db.TraderDao;
 import com.tradecore.server.db.TraderRecord;
@@ -63,7 +64,7 @@ class SecurityTest {
         TraderRecord alice = Database.open(dir.resolve("sec.db")).read(c -> new TraderDao().findById(c, "alice"))
                 .orElseThrow();
         assertEquals(16, alice.passwordSalt().length);
-        assertEquals(32, alice.passwordHash().length);
+        assertEquals(37, alice.passwordHash().length, "version, rounds, 32-byte SHA-256 digest");
         String stored = new String(alice.passwordHash(), StandardCharsets.ISO_8859_1);
         assertFalse(stored.contains(TestClient.PASSWORD));
         assertArrayEquals(TestClient.DEFAULT_KEYS.getPublic().getEncoded(), alice.publicKey(), "public key registered");
@@ -71,13 +72,84 @@ class SecurityTest {
     }
 
     @Test
-    void wrongPasswordIsRefusedWithoutSayingWhetherTheUserExists() throws Exception {
+    void wrongPasswordSaysHowManyTriesAreLeft() throws Exception {
         TestClient.loggedIn(server.port(), "alice").close();
         try (TestClient client = new TestClient(server.port())) {
             LoginResponse response = client.login("alice", "not-the-password");
             assertFalse(response.ok());
-            assertEquals("wrong username or password", response.reason());
+            assertEquals("Wrong password for alice. 4 tries left before a one-minute lock.", response.reason());
             assertTrue(client.awaitDisconnect());
+        }
+    }
+
+    @Test
+    void signInAndCreateAccountAreExplicit() throws Exception {
+        try (TestClient client = new TestClient(server.port())) {
+            LoginResponse response = client.login("newbie", TestClient.PASSWORD, LoginRequest.Mode.SIGN_IN);
+            assertFalse(response.ok());
+            assertTrue(response.reason().contains("no account named newbie"), response.reason());
+        }
+        try (TestClient client = new TestClient(server.port())) {
+            LoginResponse response = client.login("newbie", TestClient.PASSWORD, LoginRequest.Mode.CREATE_ACCOUNT);
+            assertTrue(response.ok(), response.reason());
+            assertTrue(response.newAccount(), "the client welcomes a first-time trader");
+        }
+        try (TestClient client = new TestClient(server.port())) {
+            LoginResponse response = client.login("newbie", "other-pass1", LoginRequest.Mode.CREATE_ACCOUNT);
+            assertFalse(response.ok());
+            assertTrue(response.reason().contains("is taken"), response.reason());
+        }
+        try (TestClient client = new TestClient(server.port())) {
+            LoginResponse response = client.login("newbie", TestClient.PASSWORD, LoginRequest.Mode.SIGN_IN);
+            assertTrue(response.ok(), response.reason());
+            assertFalse(response.newAccount());
+        }
+    }
+
+    @Test
+    void newAccountsNeedAReasonableNameAndPassword() throws Exception {
+        try (TestClient client = new TestClient(server.port())) {
+            LoginResponse response = client.login("x", TestClient.PASSWORD, LoginRequest.Mode.CREATE_ACCOUNT);
+            assertTrue(response.reason().contains("3 to 20 characters"), response.reason());
+        }
+        try (TestClient client = new TestClient(server.port())) {
+            LoginResponse response = client.login("carol", "carol-1234", LoginRequest.Mode.CREATE_ACCOUNT);
+            assertTrue(response.reason().contains("does not contain your username"), response.reason());
+        }
+        try (TestClient client = new TestClient(server.port())) {
+            LoginResponse response = client.login("carol", "abcdefgh", LoginRequest.Mode.CREATE_ACCOUNT);
+            assertTrue(response.reason().contains("a number or symbol"), response.reason());
+        }
+    }
+
+    @Test
+    void thePasswordIsEncryptedAndCannotBeReplayedOnAnotherConnection() throws Exception {
+        TestClient.loggedIn(server.port(), "alice").close();
+        SealedSecret captured;
+        try (TestClient eavesdropped = new TestClient(server.port())) {
+            captured = eavesdropped.seal(TestClient.PASSWORD);
+            assertFalse(new String(captured.ciphertext(), java.nio.charset.StandardCharsets.UTF_8)
+                    .contains(TestClient.PASSWORD), "never plain text on the wire");
+        }
+        try (TestClient attacker = new TestClient(server.port())) {
+            attacker.send(new LoginRequest("alice", captured, attacker.keys.getPublic().getEncoded(),
+                    LoginRequest.Mode.SIGN_IN));
+            LoginResponse response = attacker.next(LoginResponse.class);
+            assertFalse(response.ok(), "a recorded login only opens with its own connection's nonce");
+            assertTrue(response.reason().contains("could not be decrypted"), response.reason());
+        }
+    }
+
+    @Test
+    void theServerKeyStaysTheSameAcrossRestarts() throws Exception {
+        byte[] before;
+        try (TestClient client = new TestClient(server.port())) {
+            before = client.hello().serverPublicKey();
+        }
+        server.close();
+        start();
+        try (TestClient client = new TestClient(server.port())) {
+            assertArrayEquals(before, client.hello().serverPublicKey(), "clients can pin its fingerprint");
         }
     }
 
@@ -92,20 +164,20 @@ class SecurityTest {
         try (TestClient client = new TestClient(server.port())) {
             LoginResponse response = client.login("alice", TestClient.PASSWORD);
             assertFalse(response.ok(), "even the right password waits out the lockout");
-            assertTrue(response.reason().contains("too many failed logins"));
+            assertTrue(response.reason().contains("Too many wrong passwords for alice"), response.reason());
         }
     }
 
     @Test
     void loginWithoutAPublicKeyOrWithAShortPasswordIsRefused() throws Exception {
         try (TestClient client = new TestClient(server.port())) {
-            client.send(new LoginRequest("alice", TestClient.PASSWORD));
+            client.send(new LoginRequest("alice", client.seal(TestClient.PASSWORD), null, LoginRequest.Mode.SIGN_IN));
             LoginResponse response = client.next(LoginResponse.class);
             assertFalse(response.ok());
             assertTrue(response.reason().contains("public key"));
         }
         try (TestClient client = new TestClient(server.port())) {
-            assertFalse(client.login("alice", "abc").ok());
+            assertFalse(client.login("alice", "abc").ok(), "too short for a new account");
         }
     }
 

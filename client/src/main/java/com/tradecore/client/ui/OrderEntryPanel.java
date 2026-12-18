@@ -8,10 +8,13 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.GridLayout;
 import java.awt.Insets;
+import java.util.function.Consumer;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JSpinner;
 import javax.swing.JTextField;
@@ -19,7 +22,14 @@ import javax.swing.SpinnerNumberModel;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 
-/** Order ticket: type, quantity, price, and Buy / Sell buttons. */
+/**
+ * Order ticket: type, quantity, price, and Buy / Sell buttons.
+ *
+ * <p>For first-time traders it explains itself: a sentence under the boxes
+ * says in plain words what Buy and what Sell would do, every control has a
+ * tooltip, and (unless turned off) each order is confirmed in a dialog that
+ * spells it out before it is sent.
+ */
 final class OrderEntryPanel extends JPanel {
 
     private final JLabel symbolLabel = new JLabel(" ");
@@ -27,6 +37,8 @@ final class OrderEntryPanel extends JPanel {
     private final JSpinner quantity = new JSpinner(new SpinnerNumberModel(100, 1, 1_000_000, 10));
     private final JTextField price = new JTextField(8);
     private final JLabel estimate = new JLabel(" ");
+    private final JCheckBox confirm = new JCheckBox("Confirm before sending");
+    private Consumer<Boolean> onConfirmChanged = on -> { };
     private final JLabel error = new JLabel(" ");
     private long referencePriceCents;
 
@@ -42,6 +54,20 @@ final class OrderEntryPanel extends JPanel {
         JButton sell = sideButton("Sell", Theme.DOWN);
         buy.addActionListener(e -> submit(actions, Side.BUY));
         sell.addActionListener(e -> submit(actions, Side.SELL));
+        buy.setToolTipText("Send an order to buy this stock");
+        sell.setToolTipText("Send an order to sell this stock");
+        type.setToolTipText("<html><b>Limit</b>: you choose the worst price you accept; the order may wait.<br>"
+                + "<b>Market</b>: trade right now at the best price available.</html>");
+        quantity.setToolTipText("How many shares to buy or sell");
+        price.setToolTipText("<html>Buy: the most you will pay per share.<br>Sell: the least you will accept."
+                + "<br>Tip: click a row in the order book to copy its price.</html>");
+        estimate.setFont(estimate.getFont().deriveFont(12f));
+        confirm.setOpaque(false);
+        confirm.setForeground(Theme.MUTED);
+        confirm.setFont(confirm.getFont().deriveFont(12f));
+        confirm.setSelected(true);
+        confirm.setToolTipText("Ask \"Send this order?\" with a plain-English summary before each order");
+        confirm.addActionListener(e -> onConfirmChanged.accept(confirm.isSelected()));
         type.addActionListener(e -> updateFields());
         quantity.addChangeListener(e -> updateEstimate());
         price.getDocument().addDocumentListener(new DocumentListener() {
@@ -91,6 +117,9 @@ final class OrderEntryPanel extends JPanel {
         c.gridy++;
         c.insets = new Insets(2, 0, 0, 0);
         add(error, c);
+        c.gridy++;
+        c.insets = new Insets(0, 0, 0, 0);
+        add(confirm, c);
         updateFields();
     }
 
@@ -116,6 +145,12 @@ final class OrderEntryPanel extends JPanel {
         price.setText(Prices.format(cents));
     }
 
+    /** Whether orders are confirmed in a dialog first, and who to tell when the trader changes it. */
+    void setConfirmOrders(boolean on, Consumer<Boolean> onChange) {
+        confirm.setSelected(on);
+        onConfirmChanged = onChange;
+    }
+
     private boolean isMarket() {
         return "Market".equals(type.getSelectedItem());
     }
@@ -136,6 +171,9 @@ final class OrderEntryPanel extends JPanel {
             }
         }
         error.setText(" ");
+        if (confirm.isSelected() && !confirmed(side, qty, limit)) {
+            return;
+        }
         actions.submitOrder(side, isMarket(), qty, limit);
     }
 
@@ -144,17 +182,69 @@ final class OrderEntryPanel extends JPanel {
         updateEstimate();
     }
 
+    private boolean confirmed(Side side, long qty, long limit) {
+        String verb = side == Side.BUY ? "Buy" : "Sell";
+        String text = "<html><body style='width:330px'><b>" + verb + " " + Formats.quantity(qty) + " "
+                + symbolLabel.getText() + (isMarket() ? " at market" : " at " + Formats.money(limit)) + "?</b><br><br>"
+                + explain(side, isMarket(), qty, limit, referencePriceCents) + "</body></html>";
+        Object[] options = {verb, "Cancel"};
+        int choice = JOptionPane.showOptionDialog(this, text, "Send this order?", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.QUESTION_MESSAGE, null, options, options[0]);
+        return choice == 0;
+    }
+
     private void updateEstimate() {
         long qty = ((Number) quantity.getValue()).longValue();
-        long unit = referencePriceCents;
+        long limit = 0;
         if (!isMarket()) {
             try {
-                unit = Prices.parse(price.getText());
+                limit = Prices.parse(price.getText());
             } catch (RuntimeException e) {
-                unit = 0;
+                limit = 0;
             }
+            if (limit <= 0) {
+                estimate.setText("<html><body style='width:185px'>Enter a limit price to see what this order "
+                        + "would do.</body></html>");
+                return;
+            }
+        } else if (referencePriceCents <= 0) {
+            estimate.setText(" ");
+            return;
         }
-        estimate.setText(unit > 0 ? "Est. value " + Formats.money(qty * unit) : " ");
+        estimate.setText("<html><body style='width:185px'>" + summary(isMarket(), qty, limit, referencePriceCents)
+                + "</body></html>");
+    }
+
+    /** One short line per side, shown under the boxes as the trader types. */
+    static String summary(boolean market, long qty, long limitCents, long lastCents) {
+        if (market) {
+            return "<b>Buy</b> or <b>sell</b> right now, for about " + Formats.money(qty * lastCents) + ".";
+        }
+        String total = Formats.money(qty * limitCents);
+        return "<b>Buy</b> pays at most " + total + ".<br><b>Sell</b> gets at least " + total + ".";
+    }
+
+    /** What an order will do, in plain words, for the confirmation dialog. */
+    static String explain(Side side, boolean market, long qty, long limitCents, long lastCents) {
+        boolean buy = side == Side.BUY;
+        String shares = Formats.quantity(qty) + (qty == 1 ? " share" : " shares");
+        if (market) {
+            return "A <b>market order</b> trades right away at the best price "
+                    + (buy ? "anyone is selling at" : "anyone is paying") + ". The last trade was at "
+                    + Formats.money(lastCents) + ", so expect about " + Formats.money(qty * lastCents) + " for "
+                    + shares + ". If nobody is " + (buy ? "selling" : "buying") + ", the order is cancelled.";
+        }
+        String limit = Formats.money(limitCents);
+        boolean likelyNow = lastCents > 0 && (buy ? limitCents >= lastCents : limitCents <= lastCents);
+        String when = likelyNow
+                ? "The last trade was at " + Formats.money(lastCents) + ", so it will probably fill right away."
+                : "The last trade was at " + Formats.money(lastCents) + ", so it will probably wait in the order "
+                        + "book until a " + (buy ? "seller" : "buyer") + " meets your price. You can cancel it "
+                        + "from the Open orders tab.";
+        return "A <b>limit order</b> " + (buy ? "buys" : "sells") + " " + shares + " at " + limit
+                + (buy ? " or less" : " or more") + ". " + when + "<br><br>"
+                + (buy ? "Up to " + Formats.money(qty * limitCents) + " of your cash is held"
+                        : "The " + shares + (qty == 1 ? " is" : " are") + " held") + " until it fills or you cancel it.";
     }
 
     private void row(GridBagConstraints c, String label, JComponent field) {

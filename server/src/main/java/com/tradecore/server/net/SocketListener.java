@@ -81,6 +81,11 @@ public final class SocketListener implements AutoCloseable {
         }
 
         @Override
+        public byte[] serverPublicKey() {
+            return delegate.serverPublicKey();
+        }
+
+        @Override
         public LoginResponse login(ClientConnection c, LoginRequest request) {
             return delegate.login(c, request);
         }

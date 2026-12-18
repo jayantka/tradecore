@@ -29,7 +29,10 @@ CREATE TABLE IF NOT EXISTS orders (
     timestamp_millis  INTEGER NOT NULL,
     signature         BLOB,
     status            TEXT    NOT NULL,
-    filled_quantity   INTEGER NOT NULL DEFAULT 0
+    filled_quantity   INTEGER NOT NULL DEFAULT 0,
+    -- Exchange-assigned arrival sequence: rebuilds time priority after a restart.
+    -- Older databases get this column from Database.migrate().
+    accepted_seq      INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS trades (

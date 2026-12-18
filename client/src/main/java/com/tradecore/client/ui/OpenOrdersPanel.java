@@ -18,7 +18,8 @@ final class OpenOrdersPanel extends JPanel {
     private final ListTableModel<MyOrders.Row> model = new ListTableModel<>(OpenOrdersPanel::cell,
             "Order", "Symbol", "Side", "Type", "Quantity", "Filled", "Price", "Status");
     private final JTable table = new JTable(model);
-    private final JLabel empty = new JLabel("No working orders");
+    private final JLabel empty = new JLabel("No orders waiting. A limit order that doesn't fill right away waits "
+            + "here until it fills or you cancel it.");
 
     OpenOrdersPanel(LongConsumer onCancel) {
         super(new BorderLayout(0, 6));
@@ -28,6 +29,7 @@ final class OpenOrdersPanel extends JPanel {
         Theme.rightAlign(table, 0, 4, 5, 6);
 
         JButton cancel = new JButton("Cancel selected");
+        cancel.setToolTipText("Cancel the selected order; whatever has not filled yet is cancelled");
         cancel.addActionListener(e -> {
             int row = table.getSelectedRow();
             if (row >= 0) {

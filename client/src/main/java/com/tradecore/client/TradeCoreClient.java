@@ -3,12 +3,15 @@ package com.tradecore.client;
 import com.formdev.flatlaf.FlatDarkLaf;
 import com.tradecore.bots.live.BotRunner;
 import com.tradecore.client.gateway.SimulatedMarket;
+import com.tradecore.client.prefs.ClientSettings;
+import com.tradecore.client.prefs.KnownServers;
 import com.tradecore.client.ui.LoginDialog;
 import com.tradecore.client.ui.MainFrame;
 import com.tradecore.client.ui.TradingDesk;
 import com.tradecore.common.gateway.ExchangeGateway;
 import com.tradecore.common.gateway.SocketExchangeGateway;
 import java.io.IOException;
+import java.util.List;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 import org.slf4j.Logger;
@@ -22,11 +25,13 @@ import org.slf4j.LoggerFactory;
  *
  * <p>{@code TradeCoreClient --server HOST[:PORT] [--user NAME] [--password PW]
  * [--bot-password PW] [--no-bots]} trades on the real exchange server instead
- * (port 9090 by default). It opens a sign-in window for the server, username
- * and password, filled in from the options given; with both {@code --user} and
- * {@code --password} it signs in without the window. A new username is
- * registered with its password on first sign-in. The demo bots each log in
+ * (port 9090 by default). It opens a sign-in window (with a Create account
+ * mode for new traders), filled in from the options given or, if the trader
+ * chose "Remember me", from last time; with both {@code --user} and
+ * {@code --password} it signs in without the window. The demo bots each log in
  * with their own name and {@code --bot-password}.
+ *
+ * <p>The first time a trader signs in, the getting-started guide opens.
  */
 public final class TradeCoreClient {
 
@@ -39,15 +44,16 @@ public final class TradeCoreClient {
 
     public static void main(String[] args) throws Exception {
         String server = option(args, "--server", null);
+        ClientSettings settings = ClientSettings.load();
         FlatDarkLaf.setup();
         if (server == null) {
-            runSimulated(args, option(args, "--user", "trader1"));
+            runSimulated(args, option(args, "--user", "trader1"), settings);
         } else {
-            runOnExchange(args, server);
+            runOnExchange(args, server, settings);
         }
     }
 
-    private static void runSimulated(String[] args, String user) throws IOException {
+    private static void runSimulated(String[] args, String user, ClientSettings settings) throws IOException {
         SimulatedMarket simulatedMarket = SimulatedMarket.withDefaultSymbols();
         ExchangeGateway gateway = simulatedMarket.newSession();
         BotRunner bots = hasFlag(args, "--no-bots") ? new BotRunner()
@@ -62,18 +68,18 @@ public final class TradeCoreClient {
         }
         LOG.info("Connected as {} ({})", traderId, gateway.description());
         bots.startAll();
-        showDesk(controller, traderId, gateway, () -> {
+        showDesk(controller, traderId, gateway, settings, () -> {
             bots.stopAll();
             controller.shutdown();
             simulatedMarket.shutdown();
         });
     }
 
-    private static void runOnExchange(String[] args, String server) throws Exception {
+    private static void runOnExchange(String[] args, String server, ClientSettings settings) throws Exception {
         String user = option(args, "--user", null);
         String given = option(args, "--password", null);
         char[] botPassword = option(args, "--bot-password", DEFAULT_BOT_PASSWORD).toCharArray();
-        ExchangeApp app = new ExchangeApp(hasFlag(args, "--no-bots"), botPassword);
+        ExchangeApp app = new ExchangeApp(hasFlag(args, "--no-bots"), botPassword, settings);
 
         if (user != null && given != null) {
             // Both on the command line (scripts, quick demos): sign in without the window.
@@ -109,16 +115,23 @@ public final class TradeCoreClient {
 
         private final boolean noBots;
         private final char[] botPassword;
+        private final ClientSettings settings;
+        private final KnownServers knownServers = KnownServers.load();
         private BotRunner bots;
 
-        ExchangeApp(boolean noBots, char[] botPassword) {
+        ExchangeApp(boolean noBots, char[] botPassword, ClientSettings settings) {
             this.noBots = noBots;
             this.botPassword = botPassword;
+            this.settings = settings;
         }
 
-        /** Shows the sign-in window; exits the app if the user cancels. */
+        /**
+         * Shows the sign-in window; exits the app if the user cancels.
+         *
+         * @param server the server to fill in, or null for the remembered one
+         */
         void signIn(String server, String user) {
-            LoginDialog.Session session = LoginDialog.show(server, user);
+            LoginDialog.Session session = LoginDialog.show(settings, knownServers, server, user);
             if (session == null) {
                 LOG.info("Sign-in cancelled");
                 exit();
@@ -134,7 +147,7 @@ public final class TradeCoreClient {
             long cash = gateway.login().cashCents();
             LOG.info("Signed in as {} ({}), cash {} cents, holdings {}", session.traderId(), gateway.description(),
                     cash, gateway.login().shares());
-            startBots(session.host(), session.port());
+            startBots(session.host(), session.port(), gateway.symbols());
             BotRunner running = bots;
             DeskController controller = new DeskController(gateway, cash, gateway.login().shares(),
                     running::leaderboard);
@@ -150,16 +163,16 @@ public final class TradeCoreClient {
                 controller.shutdown();
                 exit();
             };
-            frame[0] = new MainFrame(desk, gateway.symbols(), session.traderId(), signOut, exit);
-            frame[0].setVisible(true);
+            frame[0] = new MainFrame(desk, gateway.symbols(), session.traderId(), signOut, exit, settings);
+            welcome(frame[0], desk, session.traderId(), session.newAccount(), settings);
         }
 
-        private void startBots(String host, int port) {
+        private void startBots(String host, int port, List<String> symbols) {
             if (bots != null) {
                 return;
             }
             bots = noBots ? new BotRunner()
-                    : BotRunner.demoFleet(() -> new SocketExchangeGateway(host, port, botPassword));
+                    : BotRunner.demoFleet(symbols, () -> new SocketExchangeGateway(host, port, botPassword));
             try {
                 bots.startAll();
             } catch (IOException e) {
@@ -176,15 +189,32 @@ public final class TradeCoreClient {
     }
 
     private static void showDesk(DeskController controller, String traderId, ExchangeGateway gateway,
-            Runnable shutdown) {
+            ClientSettings settings, Runnable shutdown) {
         SwingUtilities.invokeLater(() -> {
             TradingDesk desk = controller.createDesk(traderId);
             Runnable exit = () -> {
                 shutdown.run();
                 System.exit(0);
             };
-            new MainFrame(desk, gateway.symbols(), traderId, null, exit).setVisible(true);
+            MainFrame frame = new MainFrame(desk, gateway.symbols(), traderId, null, exit, settings);
+            welcome(frame, desk, traderId, false, settings);
         });
+    }
+
+    /**
+     * Shows the desk; the first time this trader signs in on this computer (or
+     * right after creating the account), opens the getting-started guide too.
+     */
+    private static void welcome(MainFrame frame, TradingDesk desk, String traderId, boolean newAccount,
+            ClientSettings settings) {
+        desk.setConfirmOrders(settings.confirmOrders(), settings::setConfirmOrders);
+        frame.setVisible(true);
+        if (newAccount || settings.showGuideAtSignIn(traderId)) {
+            settings.setShowGuideAtSignIn(traderId, false); // once, unless the trader ticks "show at sign-in"
+            desk.showStatus(newAccount ? "Welcome, " + traderId + "! Your account is ready. Press F1 for the guide."
+                    : "Welcome, " + traderId + ". Press F1 for the guide at any time.", TradingDesk.Tone.GOOD);
+            frame.openGuide("Welcome");
+        }
     }
 
     private static void showConnectError(IOException e) {

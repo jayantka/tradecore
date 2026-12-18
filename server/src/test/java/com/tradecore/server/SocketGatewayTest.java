@@ -69,7 +69,22 @@ class SocketGatewayTest {
         new SocketExchangeGateway("localhost", server.port()).connect("alice", PASSWORD);
         try (SocketExchangeGateway gateway = new SocketExchangeGateway("localhost", server.port())) {
             IOException refused = assertThrows(IOException.class, () -> gateway.connect("alice", "nope!".toCharArray()));
-            assertTrue(refused.getMessage().contains("wrong username or password"), refused.getMessage());
+            assertTrue(refused.getMessage().contains("Wrong password for alice"), refused.getMessage());
+            assertFalse(gateway.isConnected());
+        }
+    }
+
+    @Test
+    void aRefusedServerKeyStopsTheLoginBeforeThePasswordIsSent() throws Exception {
+        try (SocketExchangeGateway gateway = new SocketExchangeGateway("localhost", server.port())) {
+            java.util.concurrent.atomic.AtomicReference<byte[]> seen = new java.util.concurrent.atomic.AtomicReference<>();
+            gateway.setServerVerifier((host, port, key) -> {
+                seen.set(key);
+                throw new IOException("not the exchange I know");
+            });
+            IOException refused = assertThrows(IOException.class, () -> gateway.connect("alice", PASSWORD));
+            assertEquals("not the exchange I know", refused.getMessage());
+            assertTrue(seen.get() != null && seen.get().length > 200, "the verifier saw the server's RSA key");
             assertFalse(gateway.isConnected());
         }
     }

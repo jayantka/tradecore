@@ -20,13 +20,21 @@ import java.util.Map;
  * orders it sends then fill on the next bar, so it can never trade on a price
  * it has not seen yet. Market orders fill at the next open; limit orders fill
  * when the next bar's range reaches the limit (at the open if it gaps through).
+ * Optional {@link TradingCosts} make every fill a little worse.
  */
 public final class Backtester {
 
     private final long startingCashCents;
+    private final TradingCosts costs;
 
+    /** A backtest with no trading costs. */
     public Backtester(long startingCashCents) {
+        this(startingCashCents, TradingCosts.NONE);
+    }
+
+    public Backtester(long startingCashCents, TradingCosts costs) {
         this.startingCashCents = startingCashCents;
+        this.costs = costs;
     }
 
     public BacktestReport run(TradingStrategy strategy, List<HistoricalBar> bars) {
@@ -47,9 +55,15 @@ public final class Backtester {
             long time = bar.date().atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli();
 
             // 1. Orders sent on the previous bar fill against this bar.
-            for (Fill fill : sink.fillAgainst(bar, time)) {
+            for (Fill quoted : sink.fillAgainst(bar, time)) {
+                // Costs are paid through the price, so realized P&L and equity already include them.
+                long paid = costs.effectivePriceCents(quoted.side(), quoted.priceCents(), quoted.quantity());
+                Fill fill = new Fill(symbol, quoted.side(), quoted.quantity(), paid, quoted.orderId(),
+                        quoted.timestampMillis());
+                long costCents = Math.abs(paid - quoted.priceCents()) * quoted.quantity();
                 long realized = portfolio.applyFill(symbol, fill.side(), fill.quantity(), fill.priceCents());
-                fills.add(new FillRecord(bar.date(), fill.side(), fill.quantity(), fill.priceCents(), realized));
+                fills.add(new FillRecord(bar.date(), fill.side(), fill.quantity(), fill.priceCents(), realized,
+                        costCents));
                 if (realized != 0) {
                     closing++;
                     if (realized > 0) {

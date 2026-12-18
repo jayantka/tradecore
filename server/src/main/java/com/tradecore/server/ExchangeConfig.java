@@ -2,11 +2,15 @@ package com.tradecore.server;
 
 import com.tradecore.common.model.Prices;
 import com.tradecore.common.protocol.Message;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Exchange settings. Defaults match the client's simulated market: four
@@ -35,21 +39,68 @@ public record ExchangeConfig(
         return new ExchangeConfig(Message.DEFAULT_PORT, Path.of("tradecore.db"), prices, 100_000_00L, 1_000L);
     }
 
-    /** Defaults, overridden by {@code --port N} and {@code --db FILE}. */
-    public static ExchangeConfig fromArgs(String[] args) {
+    /** Defaults, overridden by {@code --port N}, {@code --db FILE} and {@code --symbols FILE}. */
+    public static ExchangeConfig fromArgs(String[] args) throws IOException {
         ExchangeConfig config = defaults();
         int port = config.port();
         Path db = config.databaseFile();
+        Map<String, Long> prices = config.referencePricesCents();
         for (int i = 0; i + 1 < args.length; i++) {
             switch (args[i]) {
                 case "--port" -> port = Integer.parseInt(args[++i]);
                 case "--db" -> db = Path.of(args[++i]);
+                case "--symbols" -> prices = readSymbols(Path.of(args[++i]));
                 default -> { }
             }
         }
-        return new ExchangeConfig(port, db, config.referencePricesCents(), config.startingCashCents(),
-                config.startingShares());
+        return new ExchangeConfig(port, db, prices, config.startingCashCents(), config.startingShares());
     }
+
+    /**
+     * Reads the listed symbols from a CSV file of {@code SYMBOL,PRICE} lines
+     * (price in dollars, the reference price before the first trade). Blank
+     * lines and lines starting with {@code #} are skipped. The file's order is
+     * the display order.
+     *
+     * @throws IllegalArgumentException naming the line, for a bad symbol or price or a repeat
+     */
+    public static Map<String, Long> readSymbols(Path file) throws IOException {
+        Map<String, Long> prices = new LinkedHashMap<>();
+        List<String> lines = Files.readAllLines(file);
+        for (int n = 1; n <= lines.size(); n++) {
+            String line = lines.get(n - 1).strip();
+            if (line.isEmpty() || line.startsWith("#")) {
+                continue;
+            }
+            String[] parts = line.split(",");
+            String where = file.getFileName() + " line " + n + ": ";
+            if (parts.length != 2) {
+                throw new IllegalArgumentException(where + "expected SYMBOL,PRICE");
+            }
+            String symbol = parts[0].strip().toUpperCase(Locale.ROOT);
+            if (!SYMBOL.matcher(symbol).matches()) {
+                throw new IllegalArgumentException(where + "symbol must be 1 to 10 letters, digits or '.'");
+            }
+            long price;
+            try {
+                price = Prices.parse(parts[1].strip());
+            } catch (RuntimeException e) {
+                throw new IllegalArgumentException(where + "bad price " + parts[1].strip());
+            }
+            if (price <= 0) {
+                throw new IllegalArgumentException(where + "price must be positive");
+            }
+            if (prices.putIfAbsent(symbol, price) != null) {
+                throw new IllegalArgumentException(where + symbol + " is listed twice");
+            }
+        }
+        if (prices.isEmpty()) {
+            throw new IllegalArgumentException(file + " lists no symbols");
+        }
+        return prices;
+    }
+
+    private static final Pattern SYMBOL = Pattern.compile("[A-Z0-9.]{1,10}");
 
     public List<String> symbols() {
         return List.copyOf(referencePricesCents.keySet());

@@ -1,14 +1,15 @@
 package com.tradecore.client;
 
-import com.tradecore.common.gateway.ExchangeGateway;
 import com.tradecore.bots.live.BotStats;
 import com.tradecore.client.model.MarketState;
 import com.tradecore.client.model.MyOrders;
-import com.tradecore.common.accounting.Portfolio;
+import com.tradecore.client.model.MyTrades;
 import com.tradecore.client.ui.Edt;
-import com.tradecore.client.ui.TradingDesk;
-import com.tradecore.client.ui.TradingDesk.Tone;
 import com.tradecore.client.ui.OrderActions;
+import com.tradecore.client.ui.TradingDesk.Tone;
+import com.tradecore.client.ui.TradingDesk;
+import com.tradecore.common.accounting.Portfolio;
+import com.tradecore.common.gateway.ExchangeGateway;
 import com.tradecore.common.model.BookSnapshot;
 import com.tradecore.common.model.Prices;
 import com.tradecore.common.model.Quote;
@@ -38,6 +39,10 @@ public final class DeskController implements OrderActions {
     private final Timer refreshTimer = new Timer(REFRESH_MILLIS, e -> refreshIfDirty());
     private String traderId;
     private TradingDesk desk;
+    private final MyTrades myTrades = new MyTrades();
+    /** Trades seen in the whole market; after this many, the market counts as warmed up. */
+    private static final int WARM_TRADES = 25;
+    private int tradesSeen;
     private boolean dirty = true;
 
     /** Registers listeners; call before {@link ExchangeGateway#connect}. */
@@ -78,7 +83,8 @@ public final class DeskController implements OrderActions {
     /** Builds the desk once logged in. Swing thread only. */
     public TradingDesk createDesk(String traderId) {
         this.traderId = traderId;
-        desk = new TradingDesk(gateway.symbols(), traderId, market, portfolio, orders, this, this::cancel, bots);
+        desk = new TradingDesk(gateway.symbols(), traderId, market, portfolio, orders, myTrades, this, this::cancel,
+                bots);
         desk.setConnection("Connected as " + traderId + "  ·  " + gateway.description());
         refreshTimer.start();
         return desk;
@@ -96,8 +102,10 @@ public final class DeskController implements OrderActions {
                 ? gateway.placeMarketOrder(symbol, side, quantity)
                 : gateway.placeLimitOrder(symbol, side, quantity, limitPriceCents);
         orders.placed(orderId, symbol, side, marketOrder, quantity, limitPriceCents);
-        desk.showStatus("Sent " + side + " " + quantity + " " + symbol
-                + (marketOrder ? " at market" : " @ " + Prices.format(limitPriceCents)), Tone.INFO);
+        desk.showStatus("Order sent: " + (side == Side.BUY ? "buy " : "sell ") + quantity + " " + symbol
+                + (marketOrder ? " at the market price"
+                        : " at $" + Prices.format(limitPriceCents) + (side == Side.BUY ? " or less" : " or more")),
+                Tone.INFO);
         dirty = true;
     }
 
@@ -112,6 +120,9 @@ public final class DeskController implements OrderActions {
 
     private void onTrade(Trade trade) {
         market.onTrade(trade);
+        if (++tradesSeen == WARM_TRADES && desk != null) {
+            desk.marketWarmedUp(); // the bots are trading: the warm-up notice can go
+        }
         portfolio.mark(trade.symbol(), trade.priceCents());
         if (traderId != null) {
             applyIfMine(trade, Side.BUY, trade.buyerId());
@@ -125,10 +136,12 @@ public final class DeskController implements OrderActions {
             return;
         }
         portfolio.applyFill(trade.symbol(), side, trade.quantity(), trade.priceCents());
+        myTrades.add(new MyTrades.Fill(trade.timestampMillis(), trade.symbol(), side, trade.quantity(),
+                trade.priceCents()));
         orders.onTrade(trade, traderId);
         if (desk != null) {
-            desk.showStatus("Filled: " + side + " " + trade.quantity() + " " + trade.symbol() + " @ "
-                    + Prices.format(trade.priceCents()), Tone.GOOD);
+            desk.showStatus("Filled: you " + (side == Side.BUY ? "bought " : "sold ") + trade.quantity() + " "
+                    + trade.symbol() + " at $" + Prices.format(trade.priceCents()) + ".", Tone.GOOD);
         }
     }
 

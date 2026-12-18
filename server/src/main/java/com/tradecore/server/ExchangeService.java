@@ -10,6 +10,7 @@ import com.tradecore.common.model.MarketOrder;
 import com.tradecore.common.model.Order;
 import com.tradecore.common.model.Prices;
 import com.tradecore.common.model.Quote;
+import com.tradecore.common.model.Side;
 import com.tradecore.common.model.Trade;
 import com.tradecore.common.protocol.BookEvent;
 import com.tradecore.common.protocol.CancelOrderRequest;
@@ -20,10 +21,12 @@ import com.tradecore.common.protocol.OrderAck;
 import com.tradecore.common.protocol.PlaceOrderRequest;
 import com.tradecore.common.protocol.QuoteEvent;
 import com.tradecore.common.protocol.TradeEvent;
+import com.tradecore.common.security.AccountRules;
+import com.tradecore.common.security.CredentialCipher;
+import com.tradecore.common.security.OrderSignatures;
 import com.tradecore.server.account.AccountBook;
 import com.tradecore.server.account.AccountSnapshot;
 import com.tradecore.server.account.ClearingHouse;
-import com.tradecore.common.security.OrderSignatures;
 import com.tradecore.server.db.Database;
 import com.tradecore.server.db.OrderRecord;
 import com.tradecore.server.db.SettlementService;
@@ -38,15 +41,21 @@ import com.tradecore.server.risk.RiskChecker;
 import com.tradecore.server.security.LoginThrottle;
 import com.tradecore.server.security.PasswordHasher;
 import java.security.GeneralSecurityException;
+import java.security.KeyPair;
 import java.security.PublicKey;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -61,9 +70,10 @@ public final class ExchangeService implements RequestHandler, EngineListener {
     /** Audit trail of every order decision and trade; log4j2.xml routes it to logs/trade-audit.log. */
     private static final Logger AUDIT = LoggerFactory.getLogger("TRADE_AUDIT");
     private static final Pattern TRADER_ID = Pattern.compile("[A-Za-z0-9._-]{1,32}");
-    static final int MIN_PASSWORD_LENGTH = 4;
 
     private final ExchangeConfig config;
+    /** The exchange's RSA key pair: clients encrypt passwords with the public half. */
+    private final KeyPair identity;
     private final Database database;
     private final TraderDao traders = new TraderDao();
     private final PasswordHasher hasher = new PasswordHasher();
@@ -81,8 +91,9 @@ public final class ExchangeService implements RequestHandler, EngineListener {
     private volatile MatchingEngine engine;
 
     public ExchangeService(ExchangeConfig config, Database database, AccountBook accounts,
-            SettlementService settlement, RiskChecker risk, Collection<Long> usedOrderIds) {
+            SettlementService settlement, RiskChecker risk, Collection<Long> usedOrderIds, KeyPair identity) {
         this.config = config;
+        this.identity = identity;
         this.database = database;
         this.risk = risk;
         this.accounts = accounts;
@@ -102,44 +113,99 @@ public final class ExchangeService implements RequestHandler, EngineListener {
 
     // ---- requests from clients (each on that client's reader thread) ----
 
+    @Override
+    public byte[] serverPublicKey() {
+        return identity.getPublic().getEncoded();
+    }
+
     /**
-     * Checks the password (registering the trader on first login) and binds the
-     * client's public key to the connection. Unknown user and wrong password get
-     * the same answer, so a failed login does not reveal which names exist.
+     * Logs a trader in, or creates the account, and binds the client's public
+     * key to the connection.
+     *
+     * <p>The password arrives encrypted with this exchange's public key (see
+     * {@link CredentialCipher}) and is decrypted here. Error messages say
+     * plainly what went wrong, including whether a username exists: trader
+     * names are public anyway (the leaderboard shows them), so this gives an
+     * attacker nothing, while wrong guesses are still limited by
+     * {@link LoginThrottle}.
      */
     @Override
     public LoginResponse login(ClientConnection connection, LoginRequest request) {
+        LoginRequest.Mode mode = request.mode();
         String traderId = request.username() == null ? "" : request.username().strip();
-        if (!TRADER_ID.matcher(traderId).matches()) {
-            return LoginResponse.rejected("username must be 1 to 32 letters, digits, '.', '_' or '-'");
+        if (traderId.isEmpty()) {
+            return LoginResponse.rejected("Enter your username.");
         }
-        char[] password = request.password() == null ? new char[0] : request.password().toCharArray();
-        if (password.length < MIN_PASSWORD_LENGTH) {
-            return LoginResponse.rejected("password must be at least " + MIN_PASSWORD_LENGTH + " characters");
+        if (mode == LoginRequest.Mode.CREATE_ACCOUNT) {
+            String problem = AccountRules.usernameProblem(traderId);
+            if (problem != null) {
+                return LoginResponse.rejected(problem);
+            }
+        } else if (!TRADER_ID.matcher(traderId).matches()) {
+            return LoginResponse.rejected("Usernames are 1 to 32 letters, numbers, '.', '_' or '-'.");
         }
         PublicKey key;
         try {
             key = OrderSignatures.decodePublicKey(request.publicKey());
         } catch (GeneralSecurityException e) {
-            return LoginResponse.rejected("a valid RSA public key is required to sign orders");
+            return LoginResponse.rejected("A valid RSA public key is required to sign orders.");
         }
-        if (throttle.isLocked(traderId)) {
-            return LoginResponse.rejected("too many failed logins; try again in a minute");
-        }
+        char[] password;
         try {
-            synchronized (registration) {
-                Optional<TraderRecord> existing = database.read(c -> traders.findById(c, traderId));
-                if (existing.isEmpty()) {
-                    register(traderId, password, key);
-                } else if (!authenticate(existing.get(), password, key)) {
-                    throttle.recordFailure(traderId);
-                    LOG.warn("Failed login for {} from client {}", traderId, connection.id());
-                    return LoginResponse.rejected("wrong username or password");
+            password = CredentialCipher.open(request.password(), identity.getPrivate(), connection.nonce());
+        } catch (GeneralSecurityException e) {
+            LOG.warn("Client {} sent a password that could not be decrypted: {}", connection.id(), e.getMessage());
+            return LoginResponse.rejected("Your password could not be decrypted. Make sure your client is up to date.");
+        }
+        boolean created = false;
+        try {
+            if (password.length == 0) {
+                return LoginResponse.rejected("Enter your password.");
+            }
+            if (throttle.isLocked(traderId)) {
+                return LoginResponse.rejected(lockedMessage(traderId));
+            }
+            // Hashing is deliberately slow, so existing traders are checked outside the
+            // registration lock and logins do not queue behind each other.
+            Optional<TraderRecord> existing = database.read(c -> traders.findById(c, traderId));
+            if (existing.isPresent() && mode == LoginRequest.Mode.CREATE_ACCOUNT) {
+                return LoginResponse.rejected("The username " + traderId + " is taken. Choose another, or sign in.");
+            }
+            if (existing.isEmpty()) {
+                if (mode == LoginRequest.Mode.SIGN_IN) {
+                    return LoginResponse.rejected("There is no account named " + traderId
+                            + ". Check the spelling, or create an account.");
                 }
+                List<AccountRules.PasswordRule> unmet = AccountRules.unmet(traderId, password);
+                if (!unmet.isEmpty()) {
+                    return LoginResponse.rejected("Choose a stronger password. It needs: " + unmet.stream()
+                            .map(r -> r.description().toLowerCase(Locale.ROOT))
+                            .collect(Collectors.joining(", ")) + ".");
+                }
+                synchronized (registration) {
+                    existing = database.read(c -> traders.findById(c, traderId));
+                    if (existing.isEmpty()) {
+                        register(traderId, password, key);
+                        created = true;
+                    } else if (mode == LoginRequest.Mode.CREATE_ACCOUNT) {
+                        return LoginResponse.rejected("The username " + traderId + " is taken. Choose another, "
+                                + "or sign in.");
+                    }
+                }
+            }
+            if (existing.isPresent() && !authenticate(existing.get(), password, key)) {
+                throttle.recordFailure(traderId);
+                LOG.warn("Failed login for {} from client {}", traderId, connection.id());
+                if (throttle.isLocked(traderId)) {
+                    return LoginResponse.rejected(lockedMessage(traderId));
+                }
+                int left = throttle.attemptsLeft(traderId);
+                return LoginResponse.rejected("Wrong password for " + traderId + ". " + left
+                        + (left == 1 ? " try" : " tries") + " left before a one-minute lock.");
             }
         } catch (SQLException e) {
             LOG.error("Login for {} failed", traderId, e);
-            return LoginResponse.rejected("exchange database unavailable");
+            return LoginResponse.rejected("The exchange database is unavailable. Try again shortly.");
         } finally {
             Arrays.fill(password, '\0');
         }
@@ -147,10 +213,18 @@ public final class ExchangeService implements RequestHandler, EngineListener {
         connection.setSigningKey(key);
         sessions.add(traderId, connection);
         AccountSnapshot account = accounts.snapshot(traderId).orElseThrow();
-        return LoginResponse.accepted(traderId, config.symbols(), account.cashCents(), account.shares());
+        return LoginResponse.accepted(traderId, config.symbols(), account.cashCents(), account.shares(), created);
     }
 
-    /** Verifies the password and stores the login's public key if it is new. Caller holds the registration lock. */
+    private String lockedMessage(String traderId) {
+        return "Too many wrong passwords for " + traderId + ". Try again in " + throttle.secondsLeft(traderId)
+                + " seconds.";
+    }
+
+    /**
+     * Verifies the password, upgrades an old-format or under-strength hash, and
+     * stores the login's public key if it is new.
+     */
     private boolean authenticate(TraderRecord trader, char[] password, PublicKey key) {
         TraderRecord updated = trader;
         if (trader.passwordHash() == null) {
@@ -160,6 +234,11 @@ public final class ExchangeService implements RequestHandler, EngineListener {
                     trader.cashCents(), trader.createdMillis());
         } else if (!hasher.matches(password, trader.passwordSalt(), trader.passwordHash())) {
             return false;
+        } else if (hasher.needsRehash(trader.passwordHash())) {
+            byte[] salt = hasher.newSalt();
+            updated = new TraderRecord(trader.traderId(), salt, hasher.hash(password, salt), trader.publicKey(),
+                    trader.cashCents(), trader.createdMillis());
+            LOG.info("Upgraded password hash for {} to the current number of rounds", trader.traderId());
         }
         byte[] encodedKey = key.getEncoded();
         if (!Arrays.equals(updated.publicKey(), encodedKey)) {
@@ -201,19 +280,59 @@ public final class ExchangeService implements RequestHandler, EngineListener {
     private void place(ClientConnection connection, PlaceOrderRequest request) {
         Order order = request.order();
         long orderId = order == null ? 0 : order.getOrderId();
+        Order working;
         try {
-            accept(connection, request);
+            working = accept(connection, request);
         } catch (TradeCoreException e) {
             AUDIT.info("REJECTED order={} trader={} reason=\"{}\" ({})", orderId, connection.traderId(),
                     e.getMessage(), e.getClass().getSimpleName());
             connection.send(new OrderAck(orderId, false, e.getMessage()));
             return;
         }
-        AUDIT.info("ACCEPTED {} trader={}", order, order.getTraderId());
-        openOrders.put(orderId, order);
-        settlement.recordOrder(OrderRecord.accepted(order, request.signature()));
+        openOrders.put(orderId, working);
+        // Durable before acknowledged: once the client hears "accepted", a crash cannot lose the order.
+        try {
+            settlement.recordOrder(OrderRecord.accepted(order, request.signature())).join();
+        } catch (CompletionException e) {
+            openOrders.remove(orderId);
+            accounts.release(orderId);
+            AUDIT.info("REJECTED order={} trader={} reason=\"database write failed\"", orderId, connection.traderId());
+            connection.send(new OrderAck(orderId, false, "exchange database unavailable; order not taken"));
+            return;
+        }
+        AUDIT.info("ACCEPTED {} trader={}", working, order.getTraderId());
         connection.send(new OrderAck(orderId, true, "accepted"));
-        engine.submit(order);
+        engine.submit(working);
+    }
+
+    /**
+     * Puts limit orders that were open when the server last stopped back on the
+     * book, oldest first so they keep their time priority, holding their funds
+     * again. Call once at start-up, before clients connect.
+     *
+     * @return ids of orders that could not be restored (unknown trader or symbol,
+     *         or funds no longer there); the caller marks them expired
+     */
+    List<Long> restore(List<LimitOrder> orders) {
+        List<Long> dropped = new ArrayList<>();
+        for (LimitOrder order : orders) {
+            if (!config.isListed(order.getSymbol())) {
+                dropped.add(order.getOrderId());
+                continue;
+            }
+            try {
+                accounts.reserve(order, 0);
+            } catch (InsufficientFundsException | IllegalArgumentException e) {
+                LOG.warn("Could not restore order {}: {}", order.getOrderId(), e.getMessage());
+                dropped.add(order.getOrderId());
+                continue;
+            }
+            usedOrderIds.add(order.getOrderId());
+            openOrders.put(order.getOrderId(), order);
+            AUDIT.info("RESTORED {} trader={}", order, order.getTraderId());
+            engine.submit(order);
+        }
+        return dropped;
     }
 
     /**
@@ -221,8 +340,10 @@ public final class ExchangeService implements RequestHandler, EngineListener {
      * the sender's own, correctly signed, market open, within risk limits, a
      * fresh id, and affordable. Throws with the reason the client sees; on
      * success the id is used and the order's cash or shares are held.
+     *
+     * @return the order to hand the engine (a market buy gets a price cap)
      */
-    private void accept(ClientConnection connection, PlaceOrderRequest request) throws TradeCoreException {
+    private Order accept(ClientConnection connection, PlaceOrderRequest request) throws TradeCoreException {
         Order order = request.order();
         checkWellFormed(order);
         if (!order.getTraderId().equals(connection.traderId())) {
@@ -239,12 +360,18 @@ public final class ExchangeService implements RequestHandler, EngineListener {
         if (!usedOrderIds.add(order.getOrderId())) {
             throw new InvalidOrderException("order id " + order.getOrderId() + " was already used");
         }
+        long marketBuyCap;
         try {
-            risk.reserve(order);
+            marketBuyCap = risk.reserve(order);
         } catch (InsufficientFundsException e) {
             usedOrderIds.remove(order.getOrderId()); // never recorded, so the id may be used again
             throw e;
         }
+        // A market buy holds cash at the cap, so it must never fill above it (see MarketOrder).
+        if (order instanceof MarketOrder market && order.getSide() == Side.BUY && marketBuyCap > 0) {
+            return market.withProtection(marketBuyCap);
+        }
+        return order;
     }
 
     /**

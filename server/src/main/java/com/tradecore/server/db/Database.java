@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Properties;
@@ -38,12 +39,16 @@ public final class Database {
         // WAL lets readers (logins, the web layer) run while settlement writes.
         properties.setProperty("journal_mode", "WAL");
         properties.setProperty("busy_timeout", "5000");
+        // With WAL, NORMAL syncs at checkpoints rather than every commit. A crash of the server
+        // process loses nothing; only an OS crash or power cut can drop the last few commits.
+        properties.setProperty("synchronous", "NORMAL");
     }
 
     /** Opens (creating if needed) the database file and applies the schema. */
     public static Database open(Path file) throws SQLException {
         Database database = new Database("jdbc:sqlite:" + file.toAbsolutePath());
         database.createSchema();
+        database.migrate();
         LOG.info("Database ready at {}", file.toAbsolutePath());
         return database;
     }
@@ -89,6 +94,38 @@ public final class Database {
             }
             return null;
         });
+    }
+
+    /**
+     * Brings a database made by an older version up to date. Each step checks
+     * before it changes anything, so running it again is harmless.
+     */
+    private void migrate() throws SQLException {
+        inTransaction(connection -> {
+            if (!hasColumn(connection, "orders", "accepted_seq")) {
+                try (Statement statement = connection.createStatement()) {
+                    statement.execute("ALTER TABLE orders ADD COLUMN accepted_seq INTEGER");
+                }
+                LOG.info("Migrated orders table: added accepted_seq");
+            }
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("CREATE INDEX IF NOT EXISTS orders_by_seq ON orders (accepted_seq)");
+                statement.execute("CREATE INDEX IF NOT EXISTS orders_open ON orders (status) WHERE status = 'OPEN'");
+            }
+            return null;
+        });
+    }
+
+    private static boolean hasColumn(Connection connection, String table, String column) throws SQLException {
+        try (Statement statement = connection.createStatement();
+                ResultSet columns = statement.executeQuery("PRAGMA table_info(" + table + ")")) {
+            while (columns.next()) {
+                if (column.equalsIgnoreCase(columns.getString("name"))) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     private static String loadSchema() {

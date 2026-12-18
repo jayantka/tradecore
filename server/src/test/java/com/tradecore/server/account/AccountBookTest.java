@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.tradecore.common.exception.InsufficientFundsException;
+import com.tradecore.common.model.LimitOrder;
+import com.tradecore.common.model.Side;
 import com.tradecore.common.model.Trade;
 import com.tradecore.server.db.Database;
 import com.tradecore.server.db.SettlementService;
@@ -38,6 +40,41 @@ class AccountBookTest {
         assertEquals(4, alice.shares("AAPL"));
         assertEquals(200_00, bob.cashCents());
         assertEquals(6, bob.shares("AAPL"));
+    }
+
+    @Test
+    @Timeout(20)
+    void concurrentOrdersOnDifferentSymbolsNeverHoldMoreCashThanTheAccountHas() throws Exception {
+        // $10,000 and 64 buy orders of $1,000 each, from 16 threads at once, as if from 4 symbols' threads.
+        book.open("alice", 10_000_00, Map.of());
+        String[] symbols = {"AAPL", "MSFT", "NVDA", "TSLA"};
+        ExecutorService pool = Executors.newFixedThreadPool(16);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        AtomicLong accepted = new AtomicLong();
+        java.util.List<Future<?>> done = new java.util.ArrayList<>();
+        for (int i = 1; i <= 64; i++) {
+            long id = i;
+            done.add(pool.submit(() -> {
+                go.await();
+                try {
+                    book.reserve(new LimitOrder(id, "alice", symbols[(int) id % 4], Side.BUY, 10, 100_00, id), 0);
+                    accepted.incrementAndGet();
+                } catch (InsufficientFundsException expected) {
+                    // the account is out of available cash
+                }
+                return null;
+            }));
+        }
+        go.countDown();
+        for (Future<?> f : done) {
+            f.get();
+        }
+        pool.shutdown();
+
+        AccountSnapshot alice = book.snapshot("alice").orElseThrow();
+        assertEquals(10, accepted.get(), "exactly $10,000 / $1,000 orders fit");
+        assertEquals(10_000_00, alice.reservedCashCents());
+        assertEquals(10_000_00, alice.cashCents(), "holding is not spending");
     }
 
     @Test

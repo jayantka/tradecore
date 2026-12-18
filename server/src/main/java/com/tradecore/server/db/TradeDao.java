@@ -5,7 +5,9 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Executed trades. Trades are facts: they are inserted, never changed. */
 public final class TradeDao extends JdbcDao<Trade, Long> {
@@ -64,6 +66,19 @@ public final class TradeDao extends JdbcDao<Trade, Long> {
             statement.setString(1, symbol);
             statement.setInt(2, limit);
             return query(statement, this::mapRow);
+        }
+    }
+
+    /** The price of each symbol's most recent trade, so a restart keeps the price band where trading left it. */
+    public Map<String, Long> lastPrices(Connection connection) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                // SQLite returns the other columns from the row holding MAX(trade_id).
+                "SELECT symbol, price_cents, MAX(trade_id) FROM trades GROUP BY symbol")) {
+            Map<String, Long> prices = new HashMap<>();
+            for (Map.Entry<String, Long> row : query(statement, r -> Map.entry(r.getString(1), r.getLong(2)))) {
+                prices.put(row.getKey(), row.getValue());
+            }
+            return prices;
         }
     }
 

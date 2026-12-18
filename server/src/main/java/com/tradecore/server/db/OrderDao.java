@@ -39,8 +39,10 @@ public final class OrderDao extends JdbcDao<OrderRecord, Long> {
     public void insert(Connection connection, OrderRecord o) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "INSERT INTO orders (order_id, trader_id, symbol, side, order_type, quantity, limit_price_cents,"
-                        + " timestamp_millis, signature, status, filled_quantity)"
-                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                        + " timestamp_millis, signature, status, filled_quantity, accepted_seq)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                        // One writer thread, so this is a gap-free, durable arrival order.
+                        + " (SELECT COALESCE(MAX(accepted_seq), 0) + 1 FROM orders))")) {
             statement.setLong(1, o.orderId());
             statement.setString(2, o.traderId());
             statement.setString(3, o.symbol());
@@ -84,8 +86,9 @@ public final class OrderDao extends JdbcDao<OrderRecord, Long> {
     }
 
     /**
-     * Marks every still-open order EXPIRED. Run at start-up: the engine's books
-     * live in memory, so orders open when the server stopped are gone.
+     * Marks every still-open order EXPIRED. The server now restores open limit
+     * orders at start-up instead (see {@code OrderRecovery}); this stays for
+     * tools and tests that want a clean book.
      */
     public int expireAllOpen(Connection connection) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
@@ -107,9 +110,15 @@ public final class OrderDao extends JdbcDao<OrderRecord, Long> {
         }
     }
 
+    /**
+     * Orders still open, in the order the exchange accepted them. Client
+     * timestamps can tie or be wrong, so arrival sequence decides; rows from
+     * before the sequence existed come first, by timestamp then id.
+     */
     public List<OrderRecord> findOpen(Connection connection) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT * FROM orders WHERE status = 'OPEN' ORDER BY timestamp_millis")) {
+                "SELECT * FROM orders WHERE status = 'OPEN'"
+                        + " ORDER BY COALESCE(accepted_seq, 0), timestamp_millis, order_id")) {
             return query(statement, this::mapRow);
         }
     }

@@ -114,6 +114,20 @@ public final class Portfolio {
         return holdings.values().stream().mapToLong(Holding::unrealizedCents).sum();
     }
 
+    /**
+     * What the account was worth when this portfolio started (at sign-in):
+     * starting cash plus each starting position at the first price seen for it.
+     * Until every starting position has a price, it counts only those that do.
+     */
+    public long startingValueCents() {
+        return startingCashCents + holdings.values().stream().mapToLong(h -> h.startingValueCents).sum();
+    }
+
+    /** True once every starting position has been priced, so the value figures are complete. */
+    public boolean fullyPriced() {
+        return holdings.values().stream().allMatch(h -> h.unpricedShares == 0);
+    }
+
     /** Realized plus unrealized; for a portfolio with no starting shares this is equity minus starting cash. */
     public long totalPnlCents() {
         return realizedPnlCents() + unrealizedPnlCents();
@@ -135,11 +149,14 @@ public final class Portfolio {
         long markCents;
         /** Starting shares still waiting for a price to set their cost. */
         long unpricedShares;
+        /** What the starting shares were worth at that first price. */
+        long startingValueCents;
 
         /** The first price seen values any starting shares and sets the mark. */
         void price(long priceCents) {
             if (unpricedShares != 0) {
                 basisCents += unpricedShares * priceCents;
+                startingValueCents = unpricedShares * priceCents;
                 unpricedShares = 0;
             }
             if (markCents == 0) {
