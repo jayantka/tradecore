@@ -29,6 +29,11 @@ public interface MatchingEngine extends AutoCloseable {
     /** Asks to cancel the rest of an order; answered by onOrderClosed(CANCELLED) or onCancelRejected. */
     void cancel(String traderId, String symbol, long orderId);
 
+    /** A line or two on the engine's threads and load, for the operator's {@code status} command. */
+    default String status() {
+        return "";
+    }
+
     /** False while no engine is connected; the server then refuses orders. */
     default boolean isAvailable() {
         return true;

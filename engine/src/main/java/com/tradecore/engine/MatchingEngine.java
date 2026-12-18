@@ -20,7 +20,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
@@ -28,8 +30,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * The exchange's matching engine: one {@link OrderBook} and one matching
- * thread per listed symbol, plus a market data feed.
+ * The exchange's matching engine: one {@link OrderBook} per listed symbol,
+ * matched by a small shared pool of threads, plus a market data feed.
  *
  * <p>Typical use from the server:
  * <pre>{@code
@@ -42,11 +44,18 @@ import org.slf4j.LoggerFactory;
  * }</pre>
  *
  * <p><b>Threading.</b> {@link #submit} and {@link #cancel} are safe to call from
- * any number of threads; they only put a command on the symbol's queue and
- * return a {@link CompletableFuture}. Trade listeners and the futures run on
- * the symbol's matching thread, and quote and book listeners run on the market
- * data thread, so listeners must be quick: hand slow work (database, sockets)
- * to another thread.
+ * any number of threads; they only put a command in the symbol's mailbox and
+ * return a {@link CompletableFuture}. Symbols do not have threads of their own:
+ * a fixed pool of matching threads (by default one per CPU core) serves
+ * whichever symbols have work, one thread per symbol at a time, so a symbol's
+ * orders are still matched one by one in arrival order without locks (see
+ * {@link SymbolMatcher}). The thread count therefore stays the same whether 4
+ * or 4,000 symbols are listed.
+ *
+ * <p>Trade listeners and the futures run on a matching thread, and quote and
+ * book listeners run on the market data thread, so listeners must be quick and
+ * must never block: a blocked matching thread holds up every symbol waiting for
+ * the pool. Hand slow work (database, sockets) to another thread.
  */
 public final class MatchingEngine implements AutoCloseable {
 
@@ -63,6 +72,9 @@ public final class MatchingEngine implements AutoCloseable {
     static final int HEARTBEAT_INTERVALS = 4;
 
     private final Map<String, SymbolMatcher> matchers = new LinkedHashMap<>();
+    /** The shared matching threads; see {@link SymbolMatcher}. */
+    private final ExecutorService matcherPool;
+    private final int matcherThreads;
     private final Duration publishInterval;
     private final AtomicLong tradeIds = new AtomicLong();
 
@@ -77,27 +89,58 @@ public final class MatchingEngine implements AutoCloseable {
     private volatile boolean open;
     private boolean started;
 
-    /** An engine with the default clock, publish interval and depth. */
+    /** An engine with the default clock, publish interval, depth and matching threads. */
     public MatchingEngine(Collection<String> symbols) {
-        this(symbols, DEFAULT_PUBLISH_INTERVAL, DEFAULT_DEPTH, System::currentTimeMillis);
+        this(symbols, defaultMatcherThreads(symbols.size()));
+    }
+
+    /** An engine with the default clock, publish interval and depth, and {@code matcherThreads} matching threads. */
+    public MatchingEngine(Collection<String> symbols, int matcherThreads) {
+        this(symbols, DEFAULT_PUBLISH_INTERVAL, DEFAULT_DEPTH, System::currentTimeMillis, matcherThreads);
+    }
+
+    /** As {@link #MatchingEngine(Collection, Duration, int, LongSupplier, int)} with the default thread count. */
+    public MatchingEngine(Collection<String> symbols, Duration publishInterval, int depth, LongSupplier clock) {
+        this(symbols, publishInterval, depth, clock, defaultMatcherThreads(symbols.size()));
+    }
+
+    /**
+     * One matching thread per CPU core, but never more threads than symbols:
+     * a symbol is matched by one thread at a time, so extra threads would only sit idle.
+     */
+    public static int defaultMatcherThreads(int symbolCount) {
+        return Math.max(1, Math.min(Runtime.getRuntime().availableProcessors(), symbolCount));
     }
 
     /**
      * @param publishInterval how often quotes and book snapshots are published
      * @param depth           price levels per side in each book snapshot
      * @param clock           current time in epoch milliseconds
+     * @param matcherThreads  size of the shared matching pool, however many symbols there are
      */
-    public MatchingEngine(Collection<String> symbols, Duration publishInterval, int depth, LongSupplier clock) {
+    public MatchingEngine(Collection<String> symbols, Duration publishInterval, int depth, LongSupplier clock,
+            int matcherThreads) {
         if (symbols.isEmpty()) {
             throw new IllegalArgumentException("at least one symbol is required");
         }
         if (publishInterval.isNegative() || publishInterval.isZero()) {
             throw new IllegalArgumentException("publish interval must be positive");
         }
+        if (matcherThreads < 1) {
+            throw new IllegalArgumentException("at least one matching thread is required");
+        }
         this.publishInterval = publishInterval;
+        this.matcherThreads = matcherThreads;
+        AtomicInteger threadNumber = new AtomicInteger();
+        // Threads are created on demand, so nothing runs until the first order arrives.
+        this.matcherPool = Executors.newFixedThreadPool(matcherThreads, runnable -> {
+            Thread thread = new Thread(runnable, "matcher-" + threadNumber.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        });
         for (String symbol : symbols) {
             OrderBook<Order> book = new OrderBook<>(symbol, tradeIds::incrementAndGet, clock);
-            if (matchers.putIfAbsent(symbol, new SymbolMatcher(book, this::fireTrade, depth)) != null) {
+            if (matchers.putIfAbsent(symbol, new SymbolMatcher(book, this::fireTrade, depth, matcherPool)) != null) {
                 throw new IllegalArgumentException("symbol listed twice: " + symbol);
             }
         }
@@ -108,17 +151,17 @@ public final class MatchingEngine implements AutoCloseable {
         });
     }
 
-    /** Starts the matching threads and the market data feed, and opens the market. */
+    /** Starts the market data feed and opens the market. */
     public synchronized void start() {
         if (started) {
             throw new IllegalStateException("engine already started");
         }
         started = true;
-        matchers.values().forEach(SymbolMatcher::start);
         long period = publishInterval.toMillis();
         marketData.scheduleAtFixedRate(this::publishMarketData, period, period, TimeUnit.MILLISECONDS);
         open = true;
-        LOG.info("Matching engine open for {}", matchers.keySet());
+        LOG.info("Matching engine open for {} symbols on {} shared matching threads: {}", matchers.size(),
+                matcherThreads, matchers.keySet());
     }
 
     /**
@@ -160,6 +203,40 @@ public final class MatchingEngine implements AutoCloseable {
         return open;
     }
 
+    /** One symbol's load, for the operator's status report. */
+    public record SymbolStats(String symbol, int queued, long handled) {
+    }
+
+    /**
+     * The engine's threads and load.
+     *
+     * @param matcherThreads size of the shared matching pool
+     * @param symbols        every symbol's queued and handled commands, in listing order
+     */
+    public record Stats(int matcherThreads, List<SymbolStats> symbols) {
+        public Stats {
+            symbols = List.copyOf(symbols);
+        }
+
+        /** Commands waiting across all symbols. */
+        public int totalQueued() {
+            return symbols.stream().mapToInt(SymbolStats::queued).sum();
+        }
+
+        /** Commands handled across all symbols. */
+        public long totalHandled() {
+            return symbols.stream().mapToLong(SymbolStats::handled).sum();
+        }
+    }
+
+    /** A snapshot of the engine's threads and per-symbol load; safe to call from any thread. */
+    public Stats stats() {
+        List<SymbolStats> perSymbol = matchers.values().stream()
+                .map(m -> new SymbolStats(m.symbol(), m.queued(), m.handled()))
+                .toList();
+        return new Stats(matcherThreads, perSymbol);
+    }
+
     /** Latest top-of-book for a symbol, for example to send a client on login. */
     public Quote quote(String symbol) throws InvalidOrderException {
         return listed(symbol).latestQuote();
@@ -198,7 +275,8 @@ public final class MatchingEngine implements AutoCloseable {
 
     /**
      * Closes the market: new orders are refused, orders already queued are
-     * still matched, then the threads stop.
+     * still matched, then the threads stop. Anything that slips in after that
+     * fails with {@link MarketClosedException} instead of waiting forever.
      */
     @Override
     public synchronized void close() {
@@ -207,13 +285,23 @@ public final class MatchingEngine implements AutoCloseable {
         }
         open = false;
         marketData.shutdownNow();
-        for (SymbolMatcher matcher : matchers.values()) {
-            try {
-                matcher.stop(STOP_TIMEOUT_MILLIS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
+        // Every symbol gets its Stop at once, so they drain in parallel on the pool.
+        matchers.values().forEach(m -> m.enqueue(new SymbolMatcher.Stop()));
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STOP_TIMEOUT_MILLIS);
+        try {
+            for (SymbolMatcher matcher : matchers.values()) {
+                long left = Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()));
+                if (!matcher.awaitStopped(left)) {
+                    LOG.warn("Matcher for {} did not finish its queue in time", matcher.symbol());
+                }
             }
+            matcherPool.shutdown();
+            if (!matcherPool.awaitTermination(STOP_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+                LOG.warn("Matching threads did not stop in time");
+            }
+        } catch (InterruptedException e) {
+            matcherPool.shutdown();
+            Thread.currentThread().interrupt();
         }
         LOG.info("Matching engine closed");
     }
@@ -235,7 +323,7 @@ public final class MatchingEngine implements AutoCloseable {
         return matcher;
     }
 
-    /** Runs on a matching thread for every trade. */
+    /** Runs on a matching pool thread for every trade. */
     private void fireTrade(Trade trade) {
         deliver(tradeListeners, listener -> listener.onTrade(trade));
     }

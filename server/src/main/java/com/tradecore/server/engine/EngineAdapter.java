@@ -4,10 +4,12 @@ import com.tradecore.common.exception.TradeCoreException;
 import com.tradecore.common.model.Order;
 import com.tradecore.common.model.Trade;
 import com.tradecore.engine.MatchResult;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -48,6 +50,15 @@ public final class EngineAdapter implements MatchingEngine {
     /** Starts an engine for the symbols; matches {@link MatchingEngine.Factory}. */
     public EngineAdapter(EngineListener listener, List<String> symbols, long nextTradeId) {
         this(new com.tradecore.engine.MatchingEngine(symbols), listener, nextTradeId);
+    }
+
+    /**
+     * Starts an engine whose shared matching pool has {@code matcherThreads}
+     * threads, or one per CPU core if it is 0.
+     */
+    public EngineAdapter(EngineListener listener, List<String> symbols, long nextTradeId, int matcherThreads) {
+        this(new com.tradecore.engine.MatchingEngine(symbols, matcherThreads > 0 ? matcherThreads
+                : com.tradecore.engine.MatchingEngine.defaultMatcherThreads(symbols.size())), listener, nextTradeId);
     }
 
     EngineAdapter(com.tradecore.engine.MatchingEngine engine, EngineListener listener, long nextTradeId) {
@@ -97,6 +108,21 @@ public final class EngineAdapter implements MatchingEngine {
         } catch (TradeCoreException e) {
             listener.onCancelRejected(traderId, orderId, e.getMessage());
         }
+    }
+
+    /** Pool size, queued and handled orders, and the busiest symbols. */
+    @Override
+    public String status() {
+        com.tradecore.engine.MatchingEngine.Stats stats = engine.stats();
+        String busiest = stats.symbols().stream()
+                .filter(s -> s.handled() > 0)
+                .sorted(Comparator.comparingLong(com.tradecore.engine.MatchingEngine.SymbolStats::handled).reversed())
+                .limit(3)
+                .map(s -> s.symbol() + " " + s.handled() + (s.queued() > 0 ? " (" + s.queued() + " queued)" : ""))
+                .collect(Collectors.joining(", "));
+        return String.format("matching: %d shared threads for %d symbols; %d orders queued, %d handled%s",
+                stats.matcherThreads(), stats.symbols().size(), stats.totalQueued(), stats.totalHandled(),
+                busiest.isEmpty() ? "" : "\nbusiest: " + busiest);
     }
 
     @Override

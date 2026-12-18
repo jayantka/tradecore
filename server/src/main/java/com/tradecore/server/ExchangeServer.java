@@ -16,6 +16,7 @@ import com.tradecore.server.risk.RiskChecker;
 import com.tradecore.server.risk.RiskLimits;
 import com.tradecore.server.security.ServerIdentity;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.security.KeyPair;
 import java.sql.SQLException;
 import java.util.LinkedHashMap;
@@ -113,6 +114,19 @@ public final class ExchangeServer implements AutoCloseable {
         return hours;
     }
 
+    /**
+     * Threads and load for the operator's {@code status} command. Platform
+     * threads are the operating system threads; client connections run on
+     * virtual threads, which this count leaves out.
+     */
+    public String status() {
+        String matching = engine.status();
+        int platformThreads = ManagementFactory.getThreadMXBean().getThreadCount();
+        String clients = String.format("clients: %d signed in (on virtual threads); %d platform threads in the JVM",
+                service.connectedClients(), platformThreads);
+        return matching.isEmpty() ? clients : matching + System.lineSeparator() + clients;
+    }
+
     /** Stops accepting, disconnects clients, stops the engine, then drains the settlement queue. */
     @Override
     public void close() {
@@ -124,10 +138,11 @@ public final class ExchangeServer implements AutoCloseable {
 
     public static void main(String[] args) throws Exception {
         ExchangeConfig config = ExchangeConfig.fromArgs(args);
-        ExchangeServer server = start(config, EngineAdapter::new);
+        ExchangeServer server = start(config, (listener, symbols, nextTradeId) ->
+                new EngineAdapter(listener, symbols, nextTradeId, config.matcherThreads()));
         Runtime.getRuntime().addShutdownHook(new Thread(server::close, "shutdown"));
         LOG.info("TradeCore exchange listening on port {}, symbols {}", server.port(), config.symbols());
-        new AdminConsole(server.marketHours(), System.out).start(System.in);
+        new AdminConsole(server.marketHours(), System.out, server::status).start(System.in);
         LOG.info("Type 'close' to stop taking orders, 'open' to resume, 'status' to check");
     }
 }

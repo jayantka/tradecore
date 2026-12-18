@@ -37,6 +37,14 @@ class ExchangeConfigTest {
     }
 
     @Test
+    void matcherThreadsDefaultToAutomaticAndCanBeSet() throws Exception {
+        assertEquals(ExchangeConfig.AUTO_THREADS, ExchangeConfig.fromArgs(new String[0]).matcherThreads());
+        assertEquals(3, ExchangeConfig.fromArgs(new String[] {"--matcher-threads", "3"}).matcherThreads());
+        assertThrows(IllegalArgumentException.class,
+                () -> ExchangeConfig.fromArgs(new String[] {"--matcher-threads", "0"}));
+    }
+
+    @Test
     void bundledSymbolsFileIsValid() throws Exception {
         Path bundled = Path.of("..", "data", "symbols.csv");
         if (Files.exists(bundled)) {

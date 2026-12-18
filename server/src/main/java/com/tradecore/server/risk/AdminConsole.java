@@ -6,16 +6,24 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Supplier;
 
 /** Operator commands typed into the server's terminal: open, close, status, help. */
 public final class AdminConsole {
 
     private final MarketHours hours;
     private final PrintStream out;
+    /** Extra lines for {@code status}: threads, load, connections. */
+    private final Supplier<String> details;
 
     public AdminConsole(MarketHours hours, PrintStream out) {
+        this(hours, out, () -> "");
+    }
+
+    public AdminConsole(MarketHours hours, PrintStream out, Supplier<String> details) {
         this.hours = hours;
         this.out = out;
+        this.details = details;
     }
 
     /** Reads commands on a daemon thread until the input ends. */
@@ -45,7 +53,11 @@ public final class AdminConsole {
                 hours.close();
                 yield "market is closed";
             }
-            case "status" -> "market is " + (hours.isOpen() ? "open" : "closed");
+            case "status" -> {
+                String market = "market is " + (hours.isOpen() ? "open" : "closed");
+                String more = details.get();
+                yield more.isEmpty() ? market : market + System.lineSeparator() + more;
+            }
             case "" -> "";
             default -> "commands: open, close, status";
         };

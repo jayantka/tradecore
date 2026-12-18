@@ -18,16 +18,31 @@ import java.util.regex.Pattern;
  *
  * @param referencePricesCents listed symbols in display order, each with the
  *                             price used before its first trade
+ * @param matcherThreads       size of the engine's shared matching pool, or
+ *                             {@link #AUTO_THREADS} for one per CPU core
  */
 public record ExchangeConfig(
         int port,
         Path databaseFile,
         Map<String, Long> referencePricesCents,
         long startingCashCents,
-        long startingShares) {
+        long startingShares,
+        int matcherThreads) {
+
+    /** Let the engine pick: one matching thread per CPU core, at most one per symbol. */
+    public static final int AUTO_THREADS = 0;
 
     public ExchangeConfig {
         referencePricesCents = Collections.unmodifiableMap(new LinkedHashMap<>(referencePricesCents));
+        if (matcherThreads < 0) {
+            throw new IllegalArgumentException("matcher threads must be at least 1 (or 0 for automatic)");
+        }
+    }
+
+    /** Settings with the automatic matching thread count. */
+    public ExchangeConfig(int port, Path databaseFile, Map<String, Long> referencePricesCents,
+            long startingCashCents, long startingShares) {
+        this(port, databaseFile, referencePricesCents, startingCashCents, startingShares, AUTO_THREADS);
     }
 
     public static ExchangeConfig defaults() {
@@ -39,21 +54,32 @@ public record ExchangeConfig(
         return new ExchangeConfig(Message.DEFAULT_PORT, Path.of("tradecore.db"), prices, 100_000_00L, 1_000L);
     }
 
-    /** Defaults, overridden by {@code --port N}, {@code --db FILE} and {@code --symbols FILE}. */
+    /**
+     * Defaults, overridden by {@code --port N}, {@code --db FILE}, {@code --symbols FILE}
+     * and {@code --matcher-threads N}.
+     */
     public static ExchangeConfig fromArgs(String[] args) throws IOException {
         ExchangeConfig config = defaults();
         int port = config.port();
         Path db = config.databaseFile();
         Map<String, Long> prices = config.referencePricesCents();
+        int matcherThreads = config.matcherThreads();
         for (int i = 0; i + 1 < args.length; i++) {
             switch (args[i]) {
                 case "--port" -> port = Integer.parseInt(args[++i]);
                 case "--db" -> db = Path.of(args[++i]);
                 case "--symbols" -> prices = readSymbols(Path.of(args[++i]));
+                case "--matcher-threads" -> {
+                    matcherThreads = Integer.parseInt(args[++i]);
+                    if (matcherThreads < 1) {
+                        throw new IllegalArgumentException("--matcher-threads must be at least 1");
+                    }
+                }
                 default -> { }
             }
         }
-        return new ExchangeConfig(port, db, prices, config.startingCashCents(), config.startingShares());
+        return new ExchangeConfig(port, db, prices, config.startingCashCents(), config.startingShares(),
+                matcherThreads);
     }
 
     /**
