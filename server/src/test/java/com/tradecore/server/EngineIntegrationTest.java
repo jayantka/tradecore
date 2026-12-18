@@ -86,6 +86,48 @@ class EngineIntegrationTest {
         }
     }
 
+    /**
+     * The professor's feedback: no thread per symbol and no platform thread per
+     * client. Twenty connected clients add no operating system threads, and the
+     * operator's status shows the shared matching pool.
+     */
+    @Test
+    void clientsAndSymbolsDoNotEachGetAnOperatingSystemThread() throws Exception {
+        server.close();
+        ExchangeConfig defaults = ExchangeConfig.defaults();
+        ExchangeConfig config = new ExchangeConfig(0, dir.resolve("pool.db"), defaults.referencePricesCents(),
+                START_CASH, START_SHARES, 2);
+        server = ExchangeServer.start(config, (listener, symbols, nextTradeId) ->
+                new EngineAdapter(listener, symbols, nextTradeId, config.matcherThreads()));
+
+        java.util.List<TestClient> clients = new java.util.ArrayList<>();
+        try {
+            for (int i = 0; i < 20; i++) {
+                clients.add(TestClient.loggedIn(server.port(), "t" + i));
+            }
+            clients.get(0).place(new LimitOrder(61, "t0", "AAPL", Side.SELL, 1, 235_00, 1));
+            assertTrue(clients.get(0).next(OrderAck.class).accepted());
+            clients.get(1).place(new LimitOrder(62, "t1", "AAPL", Side.BUY, 1, 235_00, 2));
+            assertTrue(clients.get(1).next(OrderAck.class).accepted());
+            clients.get(1).next(TradeEvent.class);
+
+            // getAllStackTraces lists platform threads only; virtual threads are not in it.
+            java.util.Set<String> names = Thread.getAllStackTraces().keySet().stream().map(Thread::getName)
+                    .collect(java.util.stream.Collectors.toSet());
+            assertTrue(names.stream().noneMatch(n -> n.startsWith("client-")), "client threads are virtual");
+            assertTrue(names.stream().noneMatch(n -> n.startsWith("matcher-AAPL")), "no per-symbol thread");
+
+            String status = server.status();
+            assertTrue(status.contains("matching: 2 shared threads for 4 symbols"), status);
+            assertTrue(status.contains("busiest: AAPL 2"), status);
+            assertTrue(status.contains("clients: 20 signed in"), status);
+        } finally {
+            for (TestClient client : clients) {
+                client.close();
+            }
+        }
+    }
+
     @Test
     void marketOrderWithNoLiquidityExpiresAndReleasesItsHold() throws Exception {
         try (TestClient bob = TestClient.loggedIn(server.port(), "bob")) {

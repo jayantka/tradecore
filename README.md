@@ -12,8 +12,8 @@ it live. A web dashboard shows the same market in a browser.
 ## Features
 
 - **Exchange server** over TCP with its own protocol, sign-in and registration, RSA-signed orders and risk checks
-- **Matching engine** with price-time priority, limit and market orders, partial fills and cancels, and one
-  matching thread per symbol
+- **Matching engine** with price-time priority, limit and market orders, partial fills and cancels, on a small
+  shared pool of matching threads whose size does not grow with the number of symbols
 - **Atomic settlement** in SQLite: cash and shares move in one transaction, and every decision goes to an audit log
 - **Swing client** with an order book, candlestick charts, portfolio, open orders and live P&L
 - **Trading bots** on one `TradingStrategy` interface: moving-average crossover, market maker, noise trader and a
@@ -37,7 +37,7 @@ flowchart LR
         EA[EngineAdapter]
     end
     subgraph engine[Matching engine]
-        M[MatchingEngine] --> SM[SymbolMatcher<br/>one thread per symbol] --> OB[OrderBook<br/>price-time priority]
+        M[MatchingEngine] --> SM[SymbolMatcher<br/>mailbox per symbol, shared thread pool] --> OB[OrderBook<br/>price-time priority]
     end
     DB[(SQLite<br/>tradecore.db)]
     W[Web dashboard<br/>Spring Boot REST, servlet]
@@ -55,7 +55,7 @@ flowchart LR
 ```
 
 One order's path: the client or bot signs it, the server verifies the signature, runs the risk checks and holds
-the cash or shares, the engine matches it on that symbol's thread, and the trade comes back to the server,
+the cash or shares, the engine matches it in that symbol's turn on the matching pool, and the trade comes back to the server,
 which settles it in SQLite and broadcasts it to every client.
 
 ## Technologies
@@ -65,7 +65,7 @@ which settles it in SQLite and broadcasts it to every client.
 | Language and build | Java 21, Maven (six modules, Maven Wrapper included) |
 | Desktop client | Swing, FlatLaf, JFreeChart |
 | Networking | TCP sockets, Java object streams |
-| Concurrency | `BlockingQueue`, `ReentrantLock`, executors, one thread per symbol |
+| Concurrency | Actor-style mailboxes on a fixed thread pool, Java 21 virtual threads, `ReentrantLock`, executors |
 | Storage | SQLite through JDBC, with a generic `Dao<T, ID>` |
 | Security | RSA order signatures, salted and stretched SHA-256 password digests, RSA + AES encrypted sign-in (`java.security`, `javax.crypto`) |
 | Web | Spring Boot REST, servlets |
@@ -104,7 +104,9 @@ To list more symbols, pass a CSV file of `SYMBOL,PRICE` lines (the price is only
 `-Dexec.args="--symbols data/symbols.csv"` lists 20. The client, bots and dashboard take the list from the server,
 and the demo bots put a market maker and a noise trader on every symbol.
 
-Type `close`, `open` or `status` in its terminal to stop or resume taking orders. Delete `tradecore.db` (or pass
+Type `close`, `open` or `status` in its terminal to stop or resume taking orders; `status` also shows the
+matching threads, queued and handled orders, the busiest symbols and how many clients are signed in. The engine
+uses one matching thread per CPU core; `--matcher-threads N` sets the number. Delete `tradecore.db` (or pass
 a new `--db` file) to start from fresh accounts.
 
 On first start the server also creates its RSA key pair, `tradecore-server.key` and `tradecore-server.key.pub`,
@@ -200,15 +202,20 @@ the cash (for buys) or shares (for sells; no short selling) are held until the o
 
 ### Correctness under concurrency
 
-- **One owner per piece of shared state.** Each order book belongs to its symbol's matching thread, fed by a
-  `BlockingQueue`, so the book needs no locks.
+- **One thread at a time per order book, without a thread per symbol.** Each symbol has a mailbox (a queue of
+  orders and cancels). A fixed pool of matching threads, one per CPU core, serves whichever symbols have work: a
+  flag lets only one thread drain a symbol at a time, in arrival order, so the book needs no locks. Idle symbols
+  use no thread, and a busy one gives its thread back every 64 orders so it cannot starve the rest.
+- **Client connections run on Java 21 virtual threads.** Each client still has its own reader and writer, but a
+  virtual thread costs kilobytes, not a megabyte, so thousands of clients share a few operating system threads.
 - **Funds are held when an order is accepted**, not only at settlement, so a resting order can never push a
   balance negative.
 - **Settlement runs on one thread.** SQLite allows one writer, so matching threads hand trades to a single
   settlement queue, and each trade settles in one transaction.
 - **Account pairs are locked in a fixed order** with `ReentrantLock`, so two trades cannot deadlock.
 - A stress test in `MatchingEngineTest` sends 16,000 random orders from 8 threads and checks that no trade is
-  reported twice, no order is overfilled and the book never ends up crossed.
+  reported twice, no order is overfilled and the book never ends up crossed. Other tests list 500 symbols on 4
+  threads, check that no book is ever entered by two threads at once, and check that orders finish in arrival order.
 
 ### Storage and logs
 
@@ -242,7 +249,7 @@ the client and bots use it directly.
 | Module | What it holds | Owner |
 |---|---|---|
 | `common` | Shared model (`Order`, `LimitOrder`, `MarketOrder`, `Trade`, `Quote`), protocol messages, checked exceptions, listener interfaces, socket gateway | Shared by the team |
-| `engine` | Order books, price-time matching, per-symbol matching threads | Pranav Ramkumar |
+| `engine` | Order books, price-time matching, shared matching thread pool | Pranav Ramkumar |
 | `server` | TCP server and protocol, JDBC settlement, RSA signatures, password hashing, risk checks | Rohith Anbu |
 | `client` | Swing GUI: sign-in, order book, candlestick charts, portfolio, P&L | Jayant Katiyar |
 | `bots` | `TradingStrategy` bots and backtesting (ML bot: Pranav Ramkumar) | Jayant Katiyar |

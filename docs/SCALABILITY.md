@@ -7,7 +7,7 @@ Measured on a 2-core cloud VM (December 2026), Java 21:
 | Component | Throughput | Notes |
 |---|---|---|
 | `OrderBook.match`, one thread | about 2.8 million orders/s | `TreeMap` levels plus `ArrayDeque` FIFO |
-| `MatchingEngine`, 4 symbols | about 245,000 orders/s | Includes the queue hand-off to each symbol's thread |
+| `MatchingEngine`, 4 symbols | about 245,000 orders/s | Includes the hand-off to the symbol's mailbox on the matching pool |
 
 The matching engine is not the bottleneck. Per order, the costs that matter are:
 
@@ -33,8 +33,11 @@ else needs configuring: the client, bots and dashboard all take the symbol list 
 
 What makes this cheap:
 
-- **Each symbol has its own matching thread**, which owns its book, so books need no locks and symbols match in
-  parallel. The threads sleep on their queues when there is nothing to do.
+- **Symbols share a fixed pool of matching threads** (one per CPU core; `--matcher-threads N` to change it).
+  Each symbol is a mailbox that only one pool thread drains at a time, so books still need no locks and
+  different symbols still match in parallel, but the thread count no longer grows with the listing.
+- **Client connections use virtual threads**, so each client's reader and writer cost kilobytes rather than an
+  operating system thread.
 - **Quiet symbols are re-published once a second instead of every 250 ms.** Market data used to send every
   symbol's quote and book to every client 4 times a second whether or not anything changed. With 20 symbols and
   40 bot connections, that is most of the traffic. A changed book still goes out on the next 250 ms tick.
@@ -42,6 +45,33 @@ What makes this cheap:
 
 The practical limit is the demo bots, not the exchange: two bot connections per symbol. For 100+ symbols, start
 the client with `--no-bots` and run a few bots of your own.
+
+## Threads: one per symbol versus a shared pool
+
+The first engine gave every symbol its own matching thread. Feedback in review: that does not scale to many
+symbols and cannot be tuned. The engine now uses a fixed pool. Same order flow (4 producers, 400,000 random limit
+orders, 15-core Mac, Java 21):
+
+| Listed symbols | Before: engine threads | Before: orders/s | After: engine threads | After: orders/s |
+|---|---|---|---|---|
+| 4 | 5 | 899,000 | 5 | 874,000 |
+| 100 | 104 | 602,000 | 16 | 1,150,000 |
+| 1,000 | 1,005 | 67,000 | 16 | 1,726,000 |
+
+(Engine threads = matching threads plus the market data thread.) With hundreds of threads, the operating system
+spends its time switching between them; the pool keeps one busy thread per core, and each drain handles a batch of
+up to 64 orders before moving on.
+
+Live, with `data/symbols.csv` (20 symbols) and the demo bot fleet (43 connections), the server has 15 `matcher`
+threads, 15 virtual-thread carriers (`ForkJoinPool-1-worker`) and the JVM's own threads: none per client and none
+per symbol. Type `status` in the server terminal to see it:
+
+```
+market is open
+matching: 15 shared threads for 20 symbols; 0 orders queued, 393 handled
+busiest: META 24, AMZN 22, INTC 22
+clients: 43 signed in (on virtual threads); 45 platform threads in the JVM
+```
 
 ## What was changed for scale
 
@@ -59,7 +89,7 @@ In order of payoff:
    This turns hundreds of commits into one under load.
 2. **Server-Sent Events for the dashboard** instead of 1-second polling.
 3. **Serialize each broadcast once**, not once per client, by moving to a simple framed JSON or binary protocol.
-4. **Shard by symbol across processes.** Each symbol's book is already owned by one thread, so symbols can be
+4. **Shard by symbol across processes.** Each symbol's book is already drained by one thread at a time, so symbols can be
    split across servers, as long as account holds move to a shared ledger.
 
 ## Hosting for free

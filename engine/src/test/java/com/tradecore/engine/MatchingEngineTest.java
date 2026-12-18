@@ -70,7 +70,7 @@ class MatchingEngineTest {
     }
 
     @Test
-    void eachSymbolHasItsOwnBookAndThread() throws Exception {
+    void eachSymbolHasItsOwnBookOnTheSharedMatchingThreads() throws Exception {
         Set<String> threads = ConcurrentHashMap.newKeySet();
         engine.addTradeListener(trade -> threads.add(Thread.currentThread().getName()));
         engine.start();
@@ -80,8 +80,160 @@ class MatchingEngineTest {
             await(engine.submit(limit(symbol, "b", Side.BUY, 1, 100)));
         }
 
-        assertEquals(Set.of("matcher-AAPL", "matcher-MSFT", "matcher-TSLA"), threads);
+        assertFalse(threads.isEmpty());
+        threads.forEach(name -> assertTrue(name.startsWith("matcher-"), "trade on " + name));
+        assertTrue(threads.size() <= engine.stats().matcherThreads(), "no more threads than the pool: " + threads);
         assertEquals(0, engine.book("AAPL").asks().size());
+    }
+
+    /**
+     * The professor's concern: one thread per symbol does not scale. With 500
+     * symbols and a pool of 4, every symbol still trades, on at most 4 threads.
+     */
+    @Test
+    void manySymbolsShareAFixedNumberOfThreads() throws Exception {
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < 500; i++) {
+            many.add("S" + i);
+        }
+        Set<String> threads = ConcurrentHashMap.newKeySet();
+        Set<String> traded = ConcurrentHashMap.newKeySet();
+        try (MatchingEngine big = new MatchingEngine(many, Duration.ofMillis(50), 5, System::currentTimeMillis, 4)) {
+            big.addTradeListener(trade -> {
+                threads.add(Thread.currentThread().getName());
+                traded.add(trade.symbol());
+            });
+            big.start();
+            List<CompletableFuture<MatchResult>> results = new ArrayList<>();
+            for (String symbol : many) {
+                results.add(big.submit(limit(symbol, "s", Side.SELL, 1, 100)));
+                results.add(big.submit(limit(symbol, "b", Side.BUY, 1, 100)));
+            }
+            for (CompletableFuture<MatchResult> result : results) {
+                await(result);
+            }
+
+            assertEquals(Set.copyOf(many), traded, "every symbol traded");
+            assertTrue(threads.size() <= 4, "at most 4 matching threads: " + threads);
+            MatchingEngine.Stats stats = big.stats();
+            assertEquals(4, stats.matcherThreads());
+            assertEquals(1_000, stats.totalHandled());
+            assertEquals(0, stats.totalQueued());
+        }
+        long left = Thread.getAllStackTraces().keySet().stream()
+                .filter(t -> t.getName().startsWith("matcher-") && t.isAlive()).count();
+        assertEquals(0, left, "the pool's threads end when the engine closes");
+    }
+
+    /**
+     * The safety rule that replaces "one thread per symbol": a symbol is only
+     * ever inside one thread at a time, and its orders run in arrival order,
+     * even with 1 symbol per thread competing for a tiny pool under load.
+     */
+    @Test
+    void aSymbolIsMatchedByOneThreadAtATimeInArrivalOrder() throws Exception {
+        Map<String, java.util.concurrent.atomic.AtomicInteger> inside = new ConcurrentHashMap<>();
+        SYMBOLS.forEach(s -> inside.put(s, new java.util.concurrent.atomic.AtomicInteger()));
+        List<String> overlaps = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Map<String, List<Long>> completed = new ConcurrentHashMap<>();
+        SYMBOLS.forEach(s -> completed.put(s, java.util.Collections.synchronizedList(new ArrayList<>())));
+        try (MatchingEngine small = new MatchingEngine(SYMBOLS, Duration.ofMillis(50), 5, System::currentTimeMillis,
+                2)) {
+            small.addTradeListener(trade -> {
+                if (inside.get(trade.symbol()).incrementAndGet() != 1) {
+                    overlaps.add(trade.symbol());
+                }
+                Thread.onSpinWait();
+                inside.get(trade.symbol()).decrementAndGet();
+            });
+            small.start();
+
+            // One producer per symbol, so each symbol's arrival order is known.
+            ExecutorService producers = Executors.newFixedThreadPool(SYMBOLS.size());
+            List<Future<?>> work = new ArrayList<>();
+            for (String symbol : SYMBOLS) {
+                work.add(producers.submit(() -> {
+                    List<CompletableFuture<MatchResult>> mine = new ArrayList<>();
+                    for (int i = 0; i < 3_000; i++) {
+                        Order order = i % 2 == 0 ? limit(symbol, "s", Side.SELL, 1, 100)
+                                : market(symbol, "b", Side.BUY, 1);
+                        long id = order.getOrderId();
+                        mine.add(small.submit(order).whenComplete((r, e) -> completed.get(symbol).add(id)));
+                    }
+                    for (CompletableFuture<MatchResult> result : mine) {
+                        result.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> f : work) {
+                f.get(TIMEOUT_SECONDS * 3, TimeUnit.SECONDS);
+            }
+            producers.shutdown();
+            for (String symbol : SYMBOLS) {
+                assertEquals(0, small.book(symbol).bids().size(), symbol + ": every buy matched a sell");
+                assertEquals(0, small.book(symbol).asks().size());
+            }
+        }
+
+        assertTrue(overlaps.isEmpty(), "two threads were inside one book at once: " + overlaps);
+        for (String symbol : SYMBOLS) {
+            List<Long> ids = completed.get(symbol);
+            assertEquals(3_000, ids.size());
+            List<Long> sorted = new ArrayList<>(ids);
+            sorted.sort(null);
+            assertEquals(sorted, ids, symbol + " orders completed out of arrival order");
+        }
+    }
+
+    /** A flooded symbol gives its thread back between batches, so a quiet one still gets matched. */
+    @Test
+    void aBusySymbolDoesNotStarveTheOthers() throws Exception {
+        try (MatchingEngine one = new MatchingEngine(SYMBOLS, Duration.ofMillis(50), 5, System::currentTimeMillis,
+                1)) {
+            CountDownLatch release = new CountDownLatch(1);
+            one.addTradeListener(trade -> {
+                if (trade.symbol().equals("AAPL")) {
+                    try {
+                        release.await(); // hold the only thread while AAPL's flood queues up
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            });
+            one.start();
+            one.submit(limit("AAPL", "s", Side.SELL, 1, 100));
+            one.submit(limit("AAPL", "b", Side.BUY, 1, 100)); // trades, and blocks the thread
+            List<CompletableFuture<MatchResult>> flood = new ArrayList<>();
+            for (int i = 0; i < SymbolMatcher.BATCH * 20; i++) {
+                flood.add(one.submit(limit("AAPL", "a", Side.BUY, 1, 50)));
+            }
+            CompletableFuture<MatchResult> quiet = one.submit(limit("MSFT", "q", Side.BUY, 1, 100));
+            release.countDown();
+
+            await(quiet);
+            long floodDone = flood.stream().filter(CompletableFuture::isDone).count();
+            assertTrue(floodDone < flood.size(), "MSFT ran before AAPL's whole flood (" + floodDone + "/"
+                    + flood.size() + " done)");
+            for (CompletableFuture<MatchResult> f : flood) {
+                await(f);
+            }
+        }
+    }
+
+    @Test
+    void ordersAfterCloseFailInsteadOfHanging() throws Exception {
+        engine.start();
+        engine.close();
+        assertThrows(MarketClosedException.class, () -> engine.submit(limit("AAPL", "a", Side.BUY, 1, 100)));
+        assertEquals(0, engine.stats().totalQueued());
+    }
+
+    @Test
+    void rejectsAnEmptyPool() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new MatchingEngine(SYMBOLS, Duration.ofMillis(20), 5, System::currentTimeMillis, 0));
+        assertEquals(1, MatchingEngine.defaultMatcherThreads(1), "never more threads than symbols");
     }
 
     @Test

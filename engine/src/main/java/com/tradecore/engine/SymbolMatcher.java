@@ -6,24 +6,47 @@ import com.tradecore.common.model.BookSnapshot;
 import com.tradecore.common.model.Order;
 import com.tradecore.common.model.Quote;
 import com.tradecore.common.model.Trade;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.BlockingQueue;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * The matching thread for one symbol (producer-consumer).
+ * One symbol's order book and its mailbox of commands (the actor pattern).
  *
- * <p>Any number of server threads <em>produce</em> commands by putting them on
- * a {@link BlockingQueue}; this one thread <em>consumes</em> them in arrival
- * order. Because only this thread ever touches the {@link OrderBook}, the book
- * needs no locks and two orders can never be matched at the same time.
+ * <p>A symbol has no thread of its own. Any number of server threads
+ * <em>produce</em> commands by adding them to the mailbox. The first command
+ * that finds the symbol idle schedules a <em>drain</em> on the engine's shared
+ * pool of matching threads; the drain handles up to {@link #BATCH} commands in
+ * arrival order, then lets the symbol go, rescheduling itself at the back of the
+ * pool's queue if more work arrived. So:
  *
- * <p>After every command the thread publishes fresh immutable quote and book
+ * <ul>
+ *   <li><b>One at a time per symbol.</b> The {@code scheduled} flag lets only
+ *       one drain exist per symbol, so only one thread is ever inside this
+ *       {@link OrderBook}. The book needs no locks and two orders for the same
+ *       symbol can never be matched at the same time.</li>
+ *   <li><b>Arrival order.</b> The mailbox is a FIFO queue and is drained by one
+ *       thread at a time, so a symbol's commands run in the order they arrived.</li>
+ *   <li><b>Visibility.</b> Successive drains may run on different pool threads.
+ *       Clearing the flag (a volatile write) at the end of one drain and setting
+ *       it (a compare-and-set) before the next creates a happens-before edge, so
+ *       each drain sees the book exactly as the previous one left it.</li>
+ *   <li><b>Fairness.</b> A busy symbol gives its thread back after
+ *       {@link #BATCH} commands, so it cannot starve symbols sharing the pool.</li>
+ *   <li><b>Cost.</b> An idle symbol uses no thread at all: the number of
+ *       threads depends on the pool size, not on how many symbols are listed.</li>
+ * </ul>
+ *
+ * <p>After every command the drain publishes fresh immutable quote and book
  * snapshots through {@code volatile} fields, so the market data thread can read
  * them without locking the book.
  */
@@ -33,7 +56,10 @@ final class SymbolMatcher {
     /** Every trade goes to this logger so the server's log config can write an audit file. */
     private static final Logger AUDIT = LoggerFactory.getLogger("com.tradecore.audit.trades");
 
-    /** A unit of work for the matching thread. */
+    /** Most commands one drain handles before giving its thread to another symbol. */
+    static final int BATCH = 64;
+
+    /** A unit of work for the symbol. */
     sealed interface Command permits Submit, Cancel, Stop {
     }
 
@@ -43,43 +69,62 @@ final class SymbolMatcher {
     record Cancel(long orderId, CompletableFuture<Optional<Order>> result) implements Command {
     }
 
-    /** Poison pill: commands queued before it still run, then the thread exits. */
+    /** Poison pill: commands queued before it still run; commands after it are refused. */
     record Stop() implements Command {
     }
 
     private final OrderBook<Order> book;
     private final TradeListener tradeSink;
     private final int depth;
-    private final BlockingQueue<Command> inbox = new LinkedBlockingQueue<>();
-    private final Thread thread;
+    private final Executor workers;
+    private final Queue<Command> inbox = new ConcurrentLinkedQueue<>();
+    /** True while a drain is queued on or running in the pool. */
+    private final AtomicBoolean scheduled = new AtomicBoolean();
+    /** Commands waiting in the mailbox (ConcurrentLinkedQueue.size() walks the whole queue). */
+    private final AtomicInteger queued = new AtomicInteger();
+    /** Completes when the Stop command has run. */
+    private final CompletableFuture<Void> stopped = new CompletableFuture<>();
 
     private volatile Quote latestQuote;
     private volatile BookSnapshot latestBook;
     /** Bumped whenever the snapshots change, so the publisher can skip symbols that did not. */
     private volatile long version;
+    /** Commands handled so far, for the operator's status report. */
+    private volatile long handled;
 
-    SymbolMatcher(OrderBook<Order> book, TradeListener tradeSink, int depth) {
+    /**
+     * @param workers the shared matching pool; it must run each task once, on
+     *                some thread, and may reject tasks once shut down
+     */
+    SymbolMatcher(OrderBook<Order> book, TradeListener tradeSink, int depth, Executor workers) {
         this.book = book;
         this.tradeSink = tradeSink;
         this.depth = depth;
-        this.thread = new Thread(this::run, "matcher-" + book.symbol());
-        this.thread.setDaemon(true);
+        this.workers = workers;
         refreshSnapshots();
     }
 
-    void start() {
-        thread.start();
-    }
-
-    /** Called from any thread. */
+    /** Called from any thread; never blocks. */
     void enqueue(Command command) {
-        inbox.add(command); // unbounded queue: never blocks, never fails
+        inbox.add(command);
+        queued.incrementAndGet();
+        schedule();
     }
 
-    /** Asks the thread to finish queued work and exit, then waits for it. */
-    void stop(long timeoutMillis) throws InterruptedException {
-        enqueue(new Stop());
-        thread.join(timeoutMillis);
+    /**
+     * Waits for a {@link Stop} enqueued earlier to run, after the commands queued before it.
+     *
+     * @return true if it ran within the timeout
+     */
+    boolean awaitStopped(long timeoutMillis) throws InterruptedException {
+        try {
+            stopped.get(timeoutMillis, TimeUnit.MILLISECONDS);
+            return true;
+        } catch (TimeoutException e) {
+            return false;
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw new IllegalStateException(e); // stopped is only ever completed normally
+        }
     }
 
     String symbol() {
@@ -94,36 +139,79 @@ final class SymbolMatcher {
         return latestBook;
     }
 
-    // ---- matching thread ----
+    long version() {
+        return version;
+    }
 
-    private void run() {
-        LOG.info("Matching thread for {} started", book.symbol());
+    int queued() {
+        return queued.get();
+    }
+
+    long handled() {
+        return handled;
+    }
+
+    // ---- scheduling ----
+
+    /** Hands the symbol to the pool unless a drain is already queued or running. */
+    private void schedule() {
+        if (!scheduled.compareAndSet(false, true)) {
+            return; // the current drain will see the new command
+        }
         try {
-            while (true) {
-                Command command = inbox.take();
-                if (command instanceof Stop) {
-                    break;
-                }
-                handle(command);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } finally {
-            rejectLeftovers();
-            LOG.info("Matching thread for {} stopped", book.symbol());
+            workers.execute(this::drain);
+        } catch (RejectedExecutionException e) {
+            // The pool is shut down: nobody will ever drain this mailbox, so refuse what is in it.
+            scheduled.set(false);
+            rejectQueued();
         }
     }
 
-    private void handle(Command command) {
-        switch (command) {
-            case Submit submit -> handleSubmit(submit);
-            case Cancel cancel -> {
-                Optional<Order> removed = book.cancel(cancel.orderId());
-                refreshSnapshots();
-                cancel.result().complete(removed);
+    /** Runs on a pool thread; only one drain per symbol exists at a time. */
+    private void drain() {
+        try {
+            for (int i = 0; i < BATCH; i++) {
+                Command command = inbox.poll();
+                if (command == null) {
+                    break;
+                }
+                queued.decrementAndGet();
+                run(command);
             }
-            case Stop stop -> throw new IllegalStateException("Stop is handled by run()");
+        } finally {
+            scheduled.set(false);
+            // A command may have arrived after the last poll but before the flag was cleared;
+            // its producer saw the flag still set and did not schedule, so this drain must.
+            if (!inbox.isEmpty()) {
+                schedule();
+            }
         }
+    }
+
+    private void run(Command command) {
+        if (stopped.isDone()) {
+            reject(command);
+            return;
+        }
+        try {
+            switch (command) {
+                case Submit submit -> handleSubmit(submit);
+                case Cancel cancel -> {
+                    Optional<Order> removed = book.cancel(cancel.orderId());
+                    refreshSnapshots();
+                    cancel.result().complete(removed);
+                }
+                case Stop stop -> {
+                    stopped.complete(null);
+                    LOG.debug("Matcher for {} stopped", book.symbol());
+                }
+            }
+        } catch (RuntimeException e) {
+            // A bug in one command must not leave the symbol stuck or kill the pool thread.
+            LOG.error("Matcher for {} failed on {}", book.symbol(), command, e);
+            fail(command, e);
+        }
+        handled++; // only the one draining thread writes it
     }
 
     private void handleSubmit(Submit submit) {
@@ -131,7 +219,7 @@ final class SymbolMatcher {
         try {
             result = book.match(submit.order());
         } catch (Exception e) {
-            // InvalidOrderException, or a bug: fail this order only, keep the thread alive.
+            // InvalidOrderException, or a bug: fail this order only, keep the symbol alive.
             submit.result().completeExceptionally(e);
             return;
         }
@@ -150,24 +238,33 @@ final class SymbolMatcher {
     private void refreshSnapshots() {
         latestQuote = book.quote();
         latestBook = book.snapshot(depth);
-        version++; // only the matching thread writes it
+        version++; // only the one draining thread (or the constructor) writes it
     }
 
-    long version() {
-        return version;
+    // ---- refusing work after shutdown ----
+
+    private void rejectQueued() {
+        Command command;
+        while ((command = inbox.poll()) != null) {
+            queued.decrementAndGet();
+            reject(command);
+        }
     }
 
     /** Commands that raced with shutdown get a clear error instead of hanging forever. */
-    private void rejectLeftovers() {
-        List<Command> leftovers = new ArrayList<>();
-        inbox.drainTo(leftovers);
-        MarketClosedException closed = new MarketClosedException("market closed");
-        for (Command command : leftovers) {
-            if (command instanceof Submit submit) {
-                submit.result().completeExceptionally(closed);
-            } else if (command instanceof Cancel cancel) {
-                cancel.result().completeExceptionally(closed);
-            }
+    private void reject(Command command) {
+        if (command instanceof Stop) {
+            stopped.complete(null);
+        } else {
+            fail(command, new MarketClosedException("market closed"));
+        }
+    }
+
+    private static void fail(Command command, Throwable error) {
+        switch (command) {
+            case Submit submit -> submit.result().completeExceptionally(error);
+            case Cancel cancel -> cancel.result().completeExceptionally(error);
+            case Stop stop -> { }
         }
     }
 }

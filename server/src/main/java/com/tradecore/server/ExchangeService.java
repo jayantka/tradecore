@@ -54,6 +54,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -87,7 +88,8 @@ public final class ExchangeService implements RequestHandler, EngineListener {
     private final Set<Long> usedOrderIds = ConcurrentHashMap.newKeySet();
     /** Orders the engine is still working, by id. */
     private final Map<Long, Order> openOrders = new ConcurrentHashMap<>();
-    private final Object registration = new Object();
+    /** A lock, not {@code synchronized}: it is held across database I/O on a virtual thread. */
+    private final ReentrantLock registration = new ReentrantLock();
     private volatile MatchingEngine engine;
 
     public ExchangeService(ExchangeConfig config, Database database, AccountBook accounts,
@@ -103,6 +105,11 @@ public final class ExchangeService implements RequestHandler, EngineListener {
     }
 
     /** Connects the engine; called once, right after construction. */
+    /** Logged-in connections right now. */
+    public int connectedClients() {
+        return sessions.connectionCount();
+    }
+
     void attach(MatchingEngine matchingEngine) {
         this.engine = matchingEngine;
     }
@@ -182,7 +189,8 @@ public final class ExchangeService implements RequestHandler, EngineListener {
                             .map(r -> r.description().toLowerCase(Locale.ROOT))
                             .collect(Collectors.joining(", ")) + ".");
                 }
-                synchronized (registration) {
+                registration.lock();
+                try {
                     existing = database.read(c -> traders.findById(c, traderId));
                     if (existing.isEmpty()) {
                         register(traderId, password, key);
@@ -191,6 +199,8 @@ public final class ExchangeService implements RequestHandler, EngineListener {
                         return LoginResponse.rejected("The username " + traderId + " is taken. Choose another, "
                                 + "or sign in.");
                     }
+                } finally {
+                    registration.unlock();
                 }
             }
             if (existing.isPresent() && !authenticate(existing.get(), password, key)) {

@@ -27,6 +27,15 @@ import org.slf4j.LoggerFactory;
  * the client in and hands every request to the {@link RequestHandler}. The
  * writer thread drains an outbound queue, so a broadcast never waits on a slow
  * client's socket; a client that falls too far behind is disconnected.
+ *
+ * <p>Both are <em>virtual</em> threads (Java 21). A virtual thread costs a few
+ * kilobytes rather than a platform thread's megabyte of stack, and while it
+ * waits on its socket or queue the JVM parks it and frees the underlying
+ * carrier thread for other work. So the code keeps the simple
+ * thread-per-connection style from the networking lecture, yet thousands of
+ * clients need only a handful of operating system threads. Code these threads
+ * run must not block inside {@code synchronized} (in Java 21 that pins the
+ * carrier thread); use a {@link java.util.concurrent.locks.ReentrantLock}.
  */
 public final class ClientConnection implements AutoCloseable {
 
@@ -63,12 +72,10 @@ public final class ClientConnection implements AutoCloseable {
         ObjectInputStream in = new ObjectInputStream(new BufferedInputStream(socket.getInputStream()));
         in.setObjectInputFilter(ProtocolFilter.FILTER);
 
-        // One reader and one writer thread per client, as in the networking lecture's multi-client
-        // server, so a slow client never blocks anyone else.
-        Thread reader = new Thread(() -> readLoop(in), "client-" + id + "-in");
-        Thread writer = new Thread(() -> writeLoop(out), "client-" + id + "-out");
-        reader.setDaemon(true);
-        writer.setDaemon(true);
+        // One reader and one writer per client, as in the networking lecture's multi-client server,
+        // so a slow client never blocks anyone else. Virtual threads (always daemon) keep that cheap.
+        Thread reader = Thread.ofVirtual().name("client-" + id + "-in").unstarted(() -> readLoop(in));
+        Thread writer = Thread.ofVirtual().name("client-" + id + "-out").unstarted(() -> writeLoop(out));
         writer.start();
         // The server speaks first: its public key (to encrypt the password with) and this connection's nonce.
         send(new ServerHello(handler.serverPublicKey(), nonce));
