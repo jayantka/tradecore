@@ -11,13 +11,14 @@ import org.junit.jupiter.api.Test;
 
 class PasswordHasherTest {
 
-    private final PasswordHasher hasher = new PasswordHasher();
+    /** Few rounds keep the tests fast; the format and checks are the same at any number of rounds. */
+    private final PasswordHasher hasher = new PasswordHasher(10_000);
 
     @Test
     void rightPasswordMatchesWrongOneDoesNot() {
         byte[] salt = hasher.newSalt();
         byte[] hash = hasher.hash("hunter22".toCharArray(), salt);
-        assertEquals(32, hash.length, "SHA-256 digest");
+        assertEquals(37, hash.length, "version byte, round count, 32-byte SHA-256 digest");
         assertTrue(hasher.matches("hunter22".toCharArray(), salt, hash));
         assertFalse(hasher.matches("hunter23".toCharArray(), salt, hash));
         assertFalse(hasher.matches("hunter22".toCharArray(), hasher.newSalt(), hash));
@@ -35,6 +36,35 @@ class PasswordHasherTest {
         assertFalse(hasher.matches("x".toCharArray(), null, new byte[32]));
         assertFalse(hasher.matches("x".toCharArray(), hasher.newSalt(), null));
         assertNotEquals(0, hasher.newSalt().length);
+    }
+
+    @Test
+    void oldSha256HashesStillVerifyAndAreFlaggedForUpgrade() {
+        byte[] salt = hasher.newSalt();
+        byte[] legacy = PasswordHasher.stretch("hunter22".toCharArray(), salt, 10_000);
+        assertEquals(32, legacy.length);
+        assertTrue(hasher.matches("hunter22".toCharArray(), salt, legacy));
+        assertFalse(hasher.matches("hunter23".toCharArray(), salt, legacy));
+        assertTrue(hasher.needsRehash(legacy));
+        assertFalse(hasher.needsRehash(hasher.hash("hunter22".toCharArray(), salt)));
+    }
+
+    @Test
+    void raisingTheWorkFactorKeepsOldHashesValidButUpgradesThem() {
+        byte[] salt = hasher.newSalt();
+        byte[] weaker = hasher.hash("hunter22".toCharArray(), salt);
+        PasswordHasher stronger = new PasswordHasher(20_000);
+        assertTrue(stronger.matches("hunter22".toCharArray(), salt, weaker), "the number of rounds is read from the hash");
+        assertTrue(stronger.needsRehash(weaker));
+    }
+
+    @Test
+    void malformedStoredHashesNeverMatch() {
+        byte[] salt = hasher.newSalt();
+        byte[] hash = hasher.hash("hunter22".toCharArray(), salt);
+        hash[0] = 9; // unknown version
+        assertFalse(hasher.matches("hunter22".toCharArray(), salt, hash));
+        assertFalse(hasher.matches("hunter22".toCharArray(), salt, new byte[5]));
     }
 
     @Test

@@ -10,6 +10,8 @@ import com.tradecore.bots.RecordingSink;
 import com.tradecore.bots.backtest.BacktestReport;
 import com.tradecore.bots.backtest.Backtester;
 import com.tradecore.bots.backtest.CsvBars;
+import com.tradecore.bots.backtest.HistoricalBar;
+import com.tradecore.bots.backtest.LookAheadCheck;
 import com.tradecore.bots.backtest.SampleData;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -192,5 +194,17 @@ class RegressionBotTest {
         assertTrue(report.fills().size() > 0, "the bot traded");
         assertTrue(report.finalEquityCents() > 0);
         assertEquals("Weka regression", report.strategy());
+    }
+
+    @Test
+    void regressionBotDoesNotLookAhead() throws Exception {
+        Path csv = Path.of("..", "data", "sample", "DEMO-daily.csv");
+        if (!Files.exists(csv)) {
+            return; // the sample data sits one level above the bots module, where Maven runs the tests
+        }
+        List<HistoricalBar> bars = CsvBars.load(csv);
+        // It retrains on a sliding window, so any future price leaking into training would change early trades.
+        LookAheadCheck.assertNoLookAhead(() -> new RegressionBot("DEMO", 100), bars,
+                bars.size() * 2 / 3);
     }
 }

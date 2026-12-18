@@ -3,7 +3,7 @@
 [![CI](https://github.com/jayantka/tradecore/actions/workflows/ci.yml/badge.svg)](https://github.com/jayantka/tradecore/actions/workflows/ci.yml)
 
 A real-time stock exchange and algorithmic trading platform in Java, built as the final project for
-CS6103 Section I by Jayant Katiyar, Pranav Ramkumar and Rohith Anbu.
+CS6103 by Jayant Katiyar, Pranav Ramkumar and Rohith Anbu.
 
 Human traders (Swing desktop client) and trading bots send signed orders to a central exchange server. A
 price-time priority matching engine fills them, each trade settles atomically in SQLite, and every client sees
@@ -67,10 +67,10 @@ which settles it in SQLite and broadcasts it to every client.
 | Networking | TCP sockets, Java object streams |
 | Concurrency | `BlockingQueue`, `ReentrantLock`, executors, one thread per symbol |
 | Storage | SQLite through JDBC, with a generic `Dao<T, ID>` |
-| Security | RSA order signatures, salted SHA-256 passwords (`java.security`) |
+| Security | RSA order signatures, salted and stretched SHA-256 password digests, RSA + AES encrypted sign-in (`java.security`, `javax.crypto`) |
 | Web | Spring Boot REST, servlets |
 | Machine learning | Weka linear regression |
-| Quality | JUnit 5 (150 tests), Log4j 2 through SLF4J, GitHub Actions on every pull request |
+| Quality | JUnit 5, Log4j 2 through SLF4J, GitHub Actions on every pull request |
 
 ## Requirements
 
@@ -86,9 +86,9 @@ which settles it in SQLite and broadcasts it to every client.
 ./mvnw -pl web spring-boot:run                               # terminal 3: dashboard at http://localhost:8080/dashboard
 ```
 
-The client opens a sign-in window. Any new username is registered on first sign-in with $100,000 and 1,000
-shares of each listed stock (AAPL, MSFT, NVDA, TSLA). The demo bots start trading straight away, so the book
-and charts move as soon as you sign in.
+The client opens a sign-in window. The first time, choose **Create account**: new traders start with $100,000
+and 1,000 shares of each listed stock. A getting-started guide opens after your first sign-in (and any time with
+**F1**). The demo bots start trading straight away, so the book and charts move as soon as you sign in.
 
 To run the tests: `./mvnw verify`.
 
@@ -100,8 +100,16 @@ To run the tests: `./mvnw verify`.
 ./mvnw -pl server exec:java -Dexec.args="--port 9090 --db tradecore.db"
 ```
 
+To list more symbols, pass a CSV file of `SYMBOL,PRICE` lines (the price is only where trading starts):
+`-Dexec.args="--symbols data/symbols.csv"` lists 20. The client, bots and dashboard take the list from the server,
+and the demo bots put a market maker and a noise trader on every symbol.
+
 Type `close`, `open` or `status` in its terminal to stop or resume taking orders. Delete `tradecore.db` (or pass
 a new `--db` file) to start from fresh accounts.
+
+On first start the server also creates its RSA key pair, `tradecore-server.key` and `tradecore-server.key.pub`,
+next to the database (both are git-ignored). Keep them: clients remember the key's fingerprint, and deleting the
+files makes every client warn that the server's identity changed.
 
 ### Client
 
@@ -112,8 +120,19 @@ a new `--db` file) to start from fresh accounts.
 | `... -Dexec.args="--server localhost --no-bots"` | The same, without the demo bots |
 | `... -Dexec.args="--server localhost --user NAME --password PW"` | Signs in without the window |
 
-- Usernames are 1 to 32 letters, digits, `.`, `_` or `-`; passwords are at least 4 characters. Five wrong
-  passwords lock an account for a minute.
+- **Sign in** and **Create account** are separate modes. A new username is 3 to 20 characters and starts with a
+  letter. A new password needs at least 8 characters, a letter, and a number or symbol, and must not contain the
+  username; the window ticks these off as you type. Five wrong passwords lock an account for a minute, and the
+  message says how many tries are left.
+- **Remember me** fills in the server and username next time (stored in `~/.tradecore/client.properties`; the
+  password is never stored).
+- The password is encrypted before it is sent: RSA + AES, as in the Java Security lecture. The first sign-in to a
+  server remembers its key fingerprint (`~/.tradecore/known-servers.properties`); if the key ever changes, the
+  client warns you before sending your password.
+- **Help** has the getting-started guide (F1), a glossary and the keyboard shortcuts. Every part of the screen has
+  a tooltip, and the order ticket explains each order in plain words and asks you to confirm it (you can turn
+  that off). Stocks are listed with their company names, the **My trades** tab lists every fill since you
+  signed in, and the Positions tab shows your account value next to what it was worth at sign-in.
 - **File → Sign Out / Switch User…** (Shift+Ctrl+L, or ⇧⌘L on a Mac) returns to the sign-in window. Open orders
   stay on the exchange and the demo bots keep trading.
 - The demo bots sign in under their own names with `--bot-password` (default `tradecore-bots`).
@@ -127,7 +146,12 @@ a new `--db` file) to start from fresh accounts.
 ```
 
 Options: `--strategy ma|noise|ml` (default `ma`), `--csv`, `--symbol`, `--qty`, `--cash` (dollars),
-`--fast` and `--slow` (MA windows), `--out` (report folder, default `target/backtest`).
+`--fast` and `--slow` (MA windows), `--out` (report folder, default `target/backtest`), and trading costs
+`--cost-bps` (basis points per side) and `--commission` (dollars per fill).
+
+`--evaluate` scores the ML bot against an MA crossover, a random trader, buy and hold and staying in cash, on a
+chronological 60/20/20 train, validation and test split, after costs, with Sharpe ratio, drawdown and profit
+factor. See [docs/DESIGN.md](docs/DESIGN.md) for how to read it, plus the design notes and presentation Q&A.
 
 - Strategies implement `TradingStrategy` (`onTick`, `onFill`) and trade through `OrderSink`, so the same code
   runs live (`LiveBot`, one exchange connection and thread per bot) and in the `Backtester`.
@@ -188,16 +212,22 @@ the cash (for buys) or shares (for sells; no short selling) are held until the o
 
 ### Storage and logs
 
-SQLite tables: `traders` (salted SHA-256 password, public key, cash), `holdings`, `orders` (with signatures) and
+SQLite tables: `traders` (salted, stretched SHA-256 password digest, public key, cash), `holdings`, `orders` (with signatures) and
 `trades` (schema in `server/src/main/resources/db/schema.sql`). Every order decision and trade is also written to
-`logs/trade-audit.log`. Trade ids continue from the highest one in the database, so a restart never reuses one.
+`logs/trade-audit.log`. Trade ids continue from the highest one in the database, so a restart never reuses one. An order is written
+to the database before the client is told it was accepted, and on start-up the server puts every open limit
+order back on the book (remaining quantity, original time priority, funds held again), so a crash or restart
+loses no resting orders. Open market orders are expired.
 
 ## Protocol (for writing your own client or bot)
 
 Open a socket to the server and use object streams, calling `ObjectOutputStream.reset()` after every write.
 
-1. Send `LoginRequest(username, password, publicKey)`, where the public key is `PublicKey.getEncoded()` of an RSA
-   key pair from `OrderSignatures.newKeyPair()`. The `LoginResponse` carries the symbols and your balances.
+1. Read the server's `ServerHello(serverPublicKey, nonce)`. Encrypt your password with
+   `CredentialCipher.seal(password, serverKey, nonce)` and send `LoginRequest(username, sealedPassword, publicKey,
+   mode)`, where `publicKey` is `PublicKey.getEncoded()` of an RSA key pair from `OrderSignatures.newKeyPair()`
+   and `mode` is `SIGN_IN`, `CREATE_ACCOUNT` or `SIGN_IN_OR_CREATE`. `SocketExchangeGateway` does all of this for
+   you. The `LoginResponse` carries the symbols and your balances.
 2. Send each order as `PlaceOrderRequest(order, OrderSignatures.sign(order, privateKey))`. The client chooses the
    order id, and the server refuses any id it has seen before, even across restarts, so generate ids with a
    random high part.
@@ -224,3 +254,53 @@ the client and bots use it directly.
   and JSON.
 - **Swing updates go through `SwingUtilities.invokeLater`.** No socket or timer thread touches components.
 - Engine listeners run on engine threads, so they stay quick and hand database or socket work to other threads.
+
+See [docs/SCALABILITY.md](docs/SCALABILITY.md) for capacity numbers and a no-cost hosting plan.
+
+## Known limitations and next steps
+
+What TradeCore does not do yet, and what we would do next.
+
+**Market data**
+- Prices start from fixed reference values in `data/symbols.csv`, and after that move only through trading on
+  TradeCore itself. Next: seed starting prices from a real market data feed, and add a market-maker bot that
+  quotes around live real-world prices so the simulated market follows the real one. The exchange would still
+  run without the feed if it is unavailable.
+- The market is quiet for its first half minute while the bots start, and the bots are simple (market makers,
+  random noise traders, two trend followers, one ML bot). Next: more varied strategies, so prices behave more
+  like a real market.
+
+**Machine learning**
+- The ML bot (Weka linear regression on recent returns, momentum and volatility) does not beat doing nothing on
+  data it has not seen. That is expected: the sample data is a random walk and the live market is mostly random.
+  Next: a version that predicts up or down (Weka classification) and reports how often it is right, and an
+  evaluation on a price series with a known pattern next to a random one, to show the model finds patterns when
+  they exist.
+- The bot is long-only, always trades a fixed size and uses market orders. Next: position sizing and limit
+  orders.
+
+**Trading features**
+- A trader's own orders can trade with each other (no self-trade prevention), and there are no stop orders or
+  order changes (cancel and place again instead).
+- The My trades tab shows fills since you signed in; the server has no request for older trade history. Next: a
+  history request backed by the `trades` table.
+- New accounts get 1,000 shares of every listed stock, so with 20 stocks the account is worth millions. Next:
+  make the starting holdings configurable per server.
+
+**Security**
+- The sign-in is encrypted (RSA + AES) and every order is signed, but order and market traffic after sign-in is
+  not encrypted. Next: use the AES key from the sign-in to encrypt the whole session.
+- Clients trust a server's key the first time they see it and warn if it changes (as SSH does); there is no
+  certificate authority. Next: a server certificate signed by a key the clients already trust.
+- Passwords are salted and stretched SHA-256 digests, as taught in the Security lecture. Purpose-built password
+  hashes (PBKDF2, bcrypt, Argon2) would be stronger.
+
+**Scale and operations**
+- One server process with one SQLite writer. Next steps are listed in
+  [docs/SCALABILITY.md](docs/SCALABILITY.md): batching database commits, pushing dashboard updates instead of
+  polling every second, and splitting symbols across servers.
+- Running the full demo takes three terminals and Maven. Next: a single launcher script or packaged jars.
+
+**Usability**
+- The getting-started guide describes the screen in words rather than pointing at it. Next: an interactive tour
+  that highlights each panel in turn.

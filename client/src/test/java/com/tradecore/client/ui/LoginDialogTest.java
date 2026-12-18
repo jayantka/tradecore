@@ -33,4 +33,15 @@ class LoginDialogTest {
                 LoginDialog.friendly(new ConnectException("Connection refused"), address));
         assertEquals("Sign-in failed: boom", LoginDialog.friendly(new IOException("boom"), address));
     }
+
+    @Test
+    void serverMessagesArePassedOnAsSentences() {
+        Address address = new Address("localhost", 9090);
+        assertEquals("There is no account named bob. Check the spelling, or create an account.",
+                LoginDialog.friendly(new IOException("login refused: There is no account named bob. Check the "
+                        + "spelling, or create an account."), address));
+        assertEquals("Sign-in stopped: the server at localhost:9090 has a different key than last time.",
+                LoginDialog.friendly(new IOException("Sign-in stopped: the server at localhost:9090 has a different "
+                        + "key than last time."), address));
+    }
 }

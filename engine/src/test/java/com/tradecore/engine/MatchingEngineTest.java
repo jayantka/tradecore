@@ -170,6 +170,20 @@ class MatchingEngineTest {
     }
 
     @Test
+    void quietSymbolsArePublishedOnlyOnTheHeartbeat() throws Exception {
+        Map<String, java.util.concurrent.atomic.AtomicInteger> counts = new ConcurrentHashMap<>();
+        engine.addQuoteListener(q -> counts.computeIfAbsent(q.symbol(),
+                s -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet());
+        engine.start();
+        Thread.sleep(800); // about 40 publish intervals of 20 ms, with no orders at all
+
+        int quiet = counts.get("AAPL").get();
+        assertTrue(quiet >= 3, "still re-published as a heartbeat: " + quiet);
+        assertTrue(quiet <= 25, "but not every interval (about 1 in " + MatchingEngine.HEARTBEAT_INTERVALS
+                + "): " + quiet);
+    }
+
+    @Test
     void ordersQueuedBeforeCloseAreStillMatched() throws Exception {
         engine.start();
         List<CompletableFuture<MatchResult>> pending = new ArrayList<>();

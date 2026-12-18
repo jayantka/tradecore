@@ -5,7 +5,10 @@ import com.tradecore.common.protocol.LoginRequest;
 import com.tradecore.common.protocol.LoginResponse;
 import com.tradecore.common.protocol.Message;
 import com.tradecore.common.protocol.PlaceOrderRequest;
+import com.tradecore.common.protocol.ServerHello;
+import com.tradecore.common.security.CredentialCipher;
 import com.tradecore.common.security.OrderSignatures;
+import com.tradecore.common.security.SealedSecret;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.ObjectInputStream;
@@ -32,6 +35,7 @@ final class TestClient implements AutoCloseable {
     private final ObjectOutputStream out;
     private final BlockingQueue<Object> received = new LinkedBlockingQueue<>();
     private volatile boolean disconnected;
+    private ServerHello hello;
 
     TestClient(int port) throws IOException {
         socket = new Socket("localhost", port);
@@ -66,8 +70,27 @@ final class TestClient implements AutoCloseable {
     }
 
     LoginResponse login(String user, String password) throws Exception {
-        send(new LoginRequest(user, password, keys.getPublic().getEncoded()));
+        return login(user, password, LoginRequest.Mode.SIGN_IN_OR_CREATE);
+    }
+
+    /** Logs in the way the real client does: password encrypted with the key from the server's hello. */
+    LoginResponse login(String user, String password, LoginRequest.Mode mode) throws Exception {
+        send(new LoginRequest(user, seal(password), keys.getPublic().getEncoded(), mode));
         return next(LoginResponse.class);
+    }
+
+    /** The server's hello: it is always the first message on a connection. */
+    ServerHello hello() throws Exception {
+        if (hello == null) {
+            hello = next(ServerHello.class);
+        }
+        return hello;
+    }
+
+    SealedSecret seal(String password) throws Exception {
+        ServerHello h = hello();
+        return CredentialCipher.seal(password.toCharArray(), CredentialCipher.decodePublicKey(h.serverPublicKey()),
+                h.nonce());
     }
 
     /** Signs the order with this client's key and sends it. */

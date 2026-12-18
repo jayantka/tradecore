@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TradeCore Market</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%224%22 fill=%22%2358a6ff%22/%3E%3C/svg%3E">
 <style>
   :root {
     --bg: #0d1117; --panel: #151a21; --panel-2: #1b212a; --line: #262d37;
@@ -31,12 +32,15 @@
   #clock { color: var(--muted); font-size: 12px; }
 
   main { padding: 20px 24px 28px; display: grid; gap: 16px; max-width: 1440px; margin: 0 auto; }
-  .tickers { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  /* One scrollable row, so a long symbol list does not push the chart off the screen. */
+  .tickers { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(250px, 1fr); gap: 12px;
+             overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
   .ticker { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
             cursor: pointer; text-align: left; color: inherit; font: inherit; transition: border-color .15s; }
   .ticker:hover { border-color: #3a4450; }
   .ticker.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
   .ticker .top { display: flex; justify-content: space-between; align-items: baseline; }
+  .ticker .top, .ticker .meta { gap: 10px; white-space: nowrap; }
   .ticker .sym { font-weight: 600; letter-spacing: .3px; }
   .ticker .last { font-size: 22px; margin: 4px 0 2px; }
   .ticker .meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
@@ -66,6 +70,7 @@
   th.trader, td.trader { text-align: left; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
   .scroll { overflow-x: auto; }
   .rank { color: var(--faint); width: 28px; }
+  .tape td:nth-child(2), .tape th:nth-child(2) { text-align: left; }
   .placeholder td { color: var(--faint); text-align: center !important; padding: 18px; }
 
   @media (max-width: 960px) { .grid { grid-template-columns: minmax(0, 1fr); } }
@@ -74,6 +79,15 @@
     th, td { padding: 6px 8px; }
     .chart-wrap { height: 260px; }
   }
+  /* First-visit explainer; "Got it" hides it for good in this browser. */
+  .intro { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 16px; padding: 14px 18px;
+           background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent);
+           border-radius: 10px; font-size: 13.5px; line-height: 1.55; }
+  .intro p { margin: 0 0 4px; } .intro b { color: var(--text); } .intro .muted { font-size: 12.5px; }
+  .intro button { margin-left: auto; flex: none; background: var(--panel-2); color: var(--text);
+                  border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px; cursor: pointer; font: inherit; }
+  .intro button:hover { border-color: var(--accent); }
+  .panel h2 [title] { cursor: help; }
 </style>
 </head>
 <body>
@@ -87,16 +101,27 @@
 </header>
 
 <main>
+  <section class="intro" id="intro" hidden>
+    <div>
+      <p><b>New here?</b> This page shows the TradeCore practice exchange live: people and trading bots
+        buying and selling shares from each other.</p>
+      <p class="muted">Click a stock card to see its chart and <b>order book</b> (green: buyers waiting,
+        red: sellers waiting). <b>Time &amp; sales</b> lists every trade, and the <b>leaderboard</b> ranks
+        traders by profit. To trade yourself, open the TradeCore desktop client and choose
+        <b>Create account</b>. Hover over a panel title for more.</p>
+    </div>
+    <button type="button" id="intro-close">Got it</button>
+  </section>
   <section class="tickers" id="tickers">{{tickers}}</section>
 
   <div class="grid">
     <div class="col">
       <section class="panel">
-        <h2><span><em id="chart-symbol">{{symbol}}</em> · 5-second candles</span><span id="chart-range" class="num"></span></h2>
+        <h2><span title="Each bar covers 5 seconds: its body runs from the first to the last trade price, the thin line from the highest to the lowest. Green: the price rose; red: it fell."><em id="chart-symbol">{{symbol}}</em> · 5-second candles</span><span id="chart-range" class="num"></span></h2>
         <div class="chart-wrap"><canvas id="chart"></canvas><div class="empty" id="chart-empty">No trades yet</div></div>
       </section>
       <section class="panel">
-        <h2><span>Order book · <em id="book-symbol">{{symbol}}</em></span><span id="spread" class="num"></span></h2>
+        <h2><span title="Limit orders waiting to trade. Bids (green) are buyers, asks (red) are sellers. The spread is the gap between the best ask and the best bid.">Order book · <em id="book-symbol">{{symbol}}</em></span><span id="spread" class="num"></span></h2>
         <div class="book">
           <div><table class="depth bids"><thead><tr><th>Orders</th><th>Size</th><th>Bid</th></tr></thead><tbody id="bids"></tbody></table></div>
           <div><table class="depth asks"><thead><tr><th>Ask</th><th>Size</th><th>Orders</th></tr></thead><tbody id="asks"></tbody></table></div>
@@ -106,16 +131,16 @@
 
     <div class="col">
       <section class="panel">
-        <h2><span>Leaderboard</span><span>trading P&amp;L</span></h2>
+        <h2><span title="Every trader, people and bots, ranked by profit and loss from trading since they joined.">Leaderboard</span><span>trading P&amp;L</span></h2>
         <div class="scroll">
           <table><thead><tr><th>#</th><th class="trader">Trader</th><th>P&amp;L</th><th>Trades</th></tr></thead>
             <tbody id="leaders">{{leaders}}</tbody></table>
         </div>
       </section>
       <section class="panel">
-        <h2><span>Time &amp; sales</span><span>all symbols</span></h2>
+        <h2><span title="Every trade as it happens, newest first: when, which stock, the price and how many shares.">Time &amp; sales</span><span>all symbols</span></h2>
         <div class="scroll">
-          <table><thead><tr><th>Time</th><th>Symbol</th><th>Price</th><th>Qty</th></tr></thead>
+          <table class="tape"><thead><tr><th>Time</th><th>Symbol</th><th>Price</th><th>Qty</th></tr></thead>
             <tbody id="tape">{{trades}}</tbody></table>
         </div>
       </section>
@@ -126,6 +151,7 @@
 <script>
 (() => {
   let symbol = {{symbolJson}};
+  let tickersScrolled = false;
   const $ = id => document.getElementById(id);
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const money = c => c ? (c < 0 ? '-$' : '$') + (Math.abs(c) / 100).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : '—';
@@ -144,6 +170,8 @@
         <div class="last num">${money(q.lastCents)}</div>
         <div class="meta num"><span>${money(q.bidCents)} × ${money(q.askCents)}</span><span>vol ${q.volume.toLocaleString('en-US')}</span></div>
       </button>`).join('');
+    const selected = $('tickers').querySelector('.ticker.selected');
+    if (selected && !tickersScrolled) { selected.scrollIntoView({block: 'nearest', inline: 'nearest'}); tickersScrolled = true; }
   }
 
   function renderBook(book) {
@@ -255,9 +283,22 @@
   setInterval(() => { $('clock').textContent = new Date().toLocaleTimeString('en-GB'); }, 1000);
   window.addEventListener('resize', () => refreshFast());
   refreshFast(); refreshSlow();
-  setInterval(refreshFast, 1000);
-  setInterval(refreshSlow, 2500);
+  // Poll only while the tab is visible, so background tabs cost the server nothing.
+  setInterval(() => { if (!document.hidden) refreshFast(); }, 1000);
+  setInterval(() => { if (!document.hidden) refreshSlow(); }, 2500);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshFast(); refreshSlow(); } });
 })();
+
+  (function intro() {
+    const box = document.getElementById('intro');
+    let seen = false;
+    try { seen = localStorage.getItem('tradecore.intro.seen') === '1'; } catch (e) { /* storage blocked */ }
+    box.hidden = seen;
+    document.getElementById('intro-close').addEventListener('click', () => {
+      box.hidden = true;
+      try { localStorage.setItem('tradecore.intro.seen', '1'); } catch (e) { /* storage blocked */ }
+    });
+  })();
 </script>
 </body>
 </html>

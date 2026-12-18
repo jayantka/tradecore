@@ -1,6 +1,8 @@
 package com.tradecore.common.accounting;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.tradecore.common.model.Side;
 import org.junit.jupiter.api.Test;
@@ -89,5 +91,23 @@ class PortfolioTest {
         assertEquals(0, portfolio.realizedPnlCents());
         assertEquals(1_000_000 + 100 * 20_000, portfolio.cashCents());
         assertEquals(0, portfolio.totalPnlCents());
+    }
+
+    @Test
+    void startingValueIsCashPlusStartingSharesAtTheirFirstPrice() {
+        Portfolio p = new Portfolio(1_000_00);
+        p.addStartingShares("AAPL", 10);
+        p.addStartingShares("MSFT", 5);
+        assertFalse(p.fullyPriced());
+        p.mark("AAPL", 100_00);
+        assertEquals(1_000_00 + 1_000_00, p.startingValueCents(), "MSFT has no price yet");
+        p.mark("MSFT", 200_00);
+        assertTrue(p.fullyPriced());
+        assertEquals(1_000_00 + 1_000_00 + 1_000_00, p.startingValueCents());
+
+        p.mark("AAPL", 110_00); // later moves change equity, not the starting value
+        p.applyFill("MSFT", Side.SELL, 5, 210_00);
+        assertEquals(3_000_00, p.startingValueCents());
+        assertEquals(p.equityCents() - p.startingValueCents(), p.totalPnlCents(), "change since start = P&L");
     }
 }

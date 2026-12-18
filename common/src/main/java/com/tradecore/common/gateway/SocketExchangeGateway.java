@@ -15,8 +15,11 @@ import com.tradecore.common.protocol.Message;
 import com.tradecore.common.protocol.OrderAck;
 import com.tradecore.common.protocol.PlaceOrderRequest;
 import com.tradecore.common.protocol.QuoteEvent;
+import com.tradecore.common.protocol.ServerHello;
 import com.tradecore.common.protocol.TradeEvent;
+import com.tradecore.common.security.CredentialCipher;
 import com.tradecore.common.security.OrderSignatures;
+import com.tradecore.common.security.SealedSecret;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.EOFException;
@@ -27,6 +30,7 @@ import java.io.ObjectOutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketException;
+import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.SecureRandom;
 import java.util.List;
@@ -78,6 +82,8 @@ public final class SocketExchangeGateway implements ExchangeGateway {
     private volatile ObjectOutputStream out;
     private volatile KeyPair keys;
     private volatile LoginResponse login;
+    private volatile ServerVerifier verifier = (h, p, k) -> { };
+    private volatile String serverFingerprint;
     private volatile boolean closed;
 
     public SocketExchangeGateway(String host, int port) {
@@ -100,13 +106,35 @@ public final class SocketExchangeGateway implements ExchangeGateway {
     }
 
     /**
+     * Decides whether to trust the exchange's public key before the password is
+     * sent with it. Throw to refuse (the message is shown to the user).
+     */
+    @FunctionalInterface
+    public interface ServerVerifier {
+        void verify(String host, int port, byte[] serverPublicKey) throws IOException;
+    }
+
+    /**
+     * Connects and signs in, creating the account if it does not exist yet. Bots
+     * and the web dashboard use this; the sign-in window says which it means.
+     */
+    @Override
+    public String connect(String username, char[] password) throws IOException {
+        return connect(username, password, LoginRequest.Mode.SIGN_IN_OR_CREATE);
+    }
+
+    /**
      * Connects and logs in, registering a fresh RSA public key for this session.
+     *
+     * <p>The server speaks first with a {@link ServerHello}: its public key and
+     * a nonce for this connection. After the {@link ServerVerifier} accepts the
+     * key, the password is encrypted for it ({@link CredentialCipher#seal}), so
+     * it never crosses the network as plain text.
      *
      * @throws IOException if the server cannot be reached or refuses the login
      *         (the message says why, for example a wrong password)
      */
-    @Override
-    public synchronized String connect(String username, char[] password) throws IOException {
+    public synchronized String connect(String username, char[] password, LoginRequest.Mode mode) throws IOException {
         if (login != null) {
             throw new IllegalStateException("already connected as " + login.traderId());
         }
@@ -122,7 +150,21 @@ public final class SocketExchangeGateway implements ExchangeGateway {
             ObjectInputStream input = new ObjectInputStream(new BufferedInputStream(s.getInputStream()));
             input.setObjectInputFilter(FILTER);
 
-            output.writeObject(new LoginRequest(username, new String(secret), keys.getPublic().getEncoded()));
+            Object first = input.readObject();
+            if (!(first instanceof ServerHello hello)) {
+                throw new IOException("this is not a TradeCore exchange, or it is an older version");
+            }
+            verifier.verify(host, port, hello.serverPublicKey());
+            SealedSecret sealed;
+            try {
+                sealed = CredentialCipher.seal(secret, CredentialCipher.decodePublicKey(hello.serverPublicKey()),
+                        hello.nonce());
+            } catch (GeneralSecurityException e) {
+                throw new IOException("could not encrypt the password: " + e.getMessage(), e);
+            }
+            serverFingerprint = CredentialCipher.fingerprint(hello.serverPublicKey());
+
+            output.writeObject(new LoginRequest(username, sealed, keys.getPublic().getEncoded(), mode));
             output.reset();
             output.flush();
             Object reply = input.readObject();
@@ -145,6 +187,16 @@ public final class SocketExchangeGateway implements ExchangeGateway {
             s.close();
             throw e instanceof IOException io ? io : new IOException("could not log in: " + e.getMessage(), e);
         }
+    }
+
+    /** Checks the exchange's key before the password is sent; by default every key is accepted. */
+    public void setServerVerifier(ServerVerifier verifier) {
+        this.verifier = verifier == null ? (h, p, k) -> { } : verifier;
+    }
+
+    /** The fingerprint of the exchange's public key, once connected; null before. */
+    public String serverFingerprint() {
+        return serverFingerprint;
     }
 
     /** The login reply: symbols and the balances the exchange holds for this trader. Null before connecting. */
@@ -218,7 +270,9 @@ public final class SocketExchangeGateway implements ExchangeGateway {
 
     @Override
     public String description() {
-        return "Exchange " + host + ":" + port;
+        String fingerprint = serverFingerprint;
+        return "Exchange " + host + ":" + port
+                + (fingerprint == null ? "" : "  ·  encrypted sign-in, server key " + fingerprint.substring(0, 9));
     }
 
     public boolean isConnected() {

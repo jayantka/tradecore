@@ -12,6 +12,7 @@ logs/
 # Keys and secrets (never commit private keys)
 *.pem
 *.key
+*.key.pub
 .env
 
 # IDEs and OS

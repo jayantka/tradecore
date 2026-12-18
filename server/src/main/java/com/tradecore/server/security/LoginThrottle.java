@@ -33,6 +33,19 @@ public final class LoginThrottle {
         return state != null && clock.getAsLong() < state.lockedUntil();
     }
 
+    /** Whole seconds until a locked username may try again, rounded up; 0 when not locked. */
+    public long secondsLeft(String username) {
+        State state = states.get(username);
+        long left = state == null ? 0 : state.lockedUntil() - clock.getAsLong();
+        return left <= 0 ? 0 : (left + 999) / 1000;
+    }
+
+    /** Wrong passwords left before a lockout. */
+    public int attemptsLeft(String username) {
+        State state = states.get(username);
+        return MAX_FAILURES - (state == null || state.lockedUntil() != 0 ? 0 : state.failures());
+    }
+
     public void recordFailure(String username) {
         long now = clock.getAsLong();
         states.compute(username, (name, state) -> {

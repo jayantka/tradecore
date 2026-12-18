@@ -112,6 +112,10 @@
         <configuration>
           <!-- Run tests with assertions on, so book-invariant asserts are checked. -->
           <enableAssertions>true</enableAssertions>
+          <systemPropertyVariables>
+            <!-- Production stretches each password 200,000 times; tests log in hundreds of times. -->
+            <tradecore.password.rounds>2000</tradecore.password.rounds>
+          </systemPropertyVariables>
         </configuration>
       </plugin>
     </plugins>

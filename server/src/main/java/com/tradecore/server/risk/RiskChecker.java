@@ -69,9 +69,14 @@ public final class RiskChecker {
     /**
      * Holds the order's cash or shares. A market buy holds its quantity at the
      * top of the price band, the most a fill near the last price should cost.
+     *
+     * @return the price cap used for a market buy (the server makes the engine
+     *         respect it), or 0 for a sell
      */
-    public void reserve(Order order) throws InsufficientFundsException {
-        accounts.reserve(order, order.getSide() == Side.BUY ? marketBuyCapCents(order.getSymbol()) : 0);
+    public long reserve(Order order) throws InsufficientFundsException {
+        long cap = order.getSide() == Side.BUY ? marketBuyCapCents(order.getSymbol()) : 0;
+        accounts.reserve(order, cap);
+        return cap;
     }
 
     /** Keeps the reference price for the band check current. */

@@ -3,6 +3,8 @@ package com.tradecore.server.net;
 import com.tradecore.common.protocol.LoginRequest;
 import com.tradecore.common.protocol.LoginResponse;
 import com.tradecore.common.protocol.Message;
+import com.tradecore.common.protocol.ServerHello;
+import com.tradecore.common.security.CredentialCipher;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.EOFException;
@@ -43,6 +45,8 @@ public final class ClientConnection implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile String traderId;
     private volatile PublicKey signingKey;
+    /** Random bytes for this connection; the client's encrypted password must be bound to them. */
+    private final byte[] nonce = CredentialCipher.newNonce();
 
     ClientConnection(long id, Socket socket, RequestHandler handler) {
         this.id = id;
@@ -59,12 +63,21 @@ public final class ClientConnection implements AutoCloseable {
         ObjectInputStream in = new ObjectInputStream(new BufferedInputStream(socket.getInputStream()));
         in.setObjectInputFilter(ProtocolFilter.FILTER);
 
+        // One reader and one writer thread per client, as in the networking lecture's multi-client
+        // server, so a slow client never blocks anyone else.
         Thread reader = new Thread(() -> readLoop(in), "client-" + id + "-in");
         Thread writer = new Thread(() -> writeLoop(out), "client-" + id + "-out");
         reader.setDaemon(true);
         writer.setDaemon(true);
         writer.start();
+        // The server speaks first: its public key (to encrypt the password with) and this connection's nonce.
+        send(new ServerHello(handler.serverPublicKey(), nonce));
         reader.start();
+    }
+
+    /** This connection's nonce, as sent in its {@code ServerHello}. */
+    public byte[] nonce() {
+        return nonce.clone();
     }
 
     /** The logged-in trader, or null before login. */

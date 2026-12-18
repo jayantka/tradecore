@@ -169,20 +169,31 @@ class RiskTest {
     }
 
     @Test
-    void ordersOpenAtShutdownExpireOnRestartAndReleaseTheirHolds() throws Exception {
+    void openLimitOrdersAreRestoredOnRestartAndKeepHoldingTheirFunds() throws Exception {
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice")) {
-            alice.place(limit(1, "alice", Side.BUY, 40, 234_00));
+            alice.place(limit(1, "alice", Side.BUY, 40, 234_00)); // holds $9,360
+            assertTrue(alice.next(OrderAck.class).accepted());
+            alice.place(new MarketOrder(2, "alice", "AAPL", Side.SELL, 5, 2)); // the fake engine never finishes it
             assertTrue(alice.next(OrderAck.class).accepted());
         }
         server.close();
         start();
+
+        Order restored = engine.submitted.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(1, restored.getOrderId(), "the limit order went back to the engine");
+        assertEquals(40, restored.getQuantity());
+        assertEquals(null, engine.submitted.poll(), "a market order is never restored");
+
         Database db = Database.open(dir.resolve("risk.db"));
-        assertEquals(OrderRecord.Status.EXPIRED, db.read(c -> new OrderDao().findById(c, 1L)).orElseThrow().status());
+        assertEquals(OrderRecord.Status.OPEN, db.read(c -> new OrderDao().findById(c, 1L)).orElseThrow().status());
+        assertEquals(OrderRecord.Status.EXPIRED, db.read(c -> new OrderDao().findById(c, 2L)).orElseThrow().status());
         try (TestClient alice = new TestClient(server.port())) {
             LoginResponse response = alice.login("alice", TestClient.PASSWORD);
-            assertEquals(START_CASH, response.cashCents());
-            alice.place(limit(2, "alice", Side.BUY, 40, 234_00));
-            assertTrue(alice.next(OrderAck.class).accepted(), "the old order no longer holds cash");
+            assertEquals(START_CASH, response.cashCents(), "nothing traded");
+            alice.place(limit(3, "alice", Side.BUY, 40, 234_00));
+            assertRejected(alice.next(OrderAck.class), "is available"); // the restored order still holds $9,360
+            alice.place(new MarketOrder(4, "alice", "AAPL", Side.SELL, 100, 4));
+            assertTrue(alice.next(OrderAck.class).accepted(), "the expired sell's shares are free again");
         }
     }
 

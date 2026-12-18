@@ -19,6 +19,7 @@ final class PositionsPanel extends JPanel {
 
     private final JLabel cash = figure();
     private final JLabel equity = figure();
+    private final JLabel start = figure();
     private final JLabel total = figure();
     private final JLabel realized = figure();
     private final JLabel unrealized = figure();
@@ -31,11 +32,14 @@ final class PositionsPanel extends JPanel {
 
         JPanel summary = new JPanel(new FlowLayout(FlowLayout.LEFT, 28, 0));
         summary.setOpaque(false);
-        summary.add(stat("Cash", cash));
-        summary.add(stat("Equity", equity));
-        summary.add(stat("Total P&L", total));
-        summary.add(stat("Realized", realized));
-        summary.add(stat("Unrealized", unrealized));
+        summary.add(stat("Cash", cash, "Money you can spend right now"));
+        summary.add(stat("Account value", equity, "Cash plus all your shares at the latest prices"));
+        summary.add(stat("Value at sign-in", start, "What your cash and shares were worth when you signed in"));
+        summary.add(stat("Change since sign-in", total,
+                "Account value minus value at sign-in: your trades plus price moves on the shares you hold"));
+        summary.add(stat("From trades closed", realized, "Profit or loss locked in by selling (realized P&L)"));
+        summary.add(stat("On shares held", unrealized,
+                "Profit or loss on shares you still own, at the latest prices (unrealized P&L)"));
         add(summary, BorderLayout.NORTH);
 
         JTable table = new JTable(model);
@@ -62,6 +66,7 @@ final class PositionsPanel extends JPanel {
     void show(Portfolio portfolio) {
         cash.setText(Formats.money(portfolio.cashCents()));
         equity.setText(Formats.money(portfolio.equityCents()));
+        start.setText(portfolio.fullyPriced() ? Formats.money(portfolio.startingValueCents()) : "…");
         setSigned(total, portfolio.totalPnlCents());
         setSigned(realized, portfolio.realizedPnlCents());
         setSigned(unrealized, portfolio.unrealizedPnlCents());
@@ -90,11 +95,14 @@ final class PositionsPanel extends JPanel {
         return label;
     }
 
-    private static JPanel stat(String name, JLabel value) {
+    private static JPanel stat(String name, JLabel value, String tip) {
         JPanel panel = new JPanel();
+        panel.setToolTipText(tip);
+        value.setToolTipText(tip);
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
         panel.setOpaque(false);
         JLabel label = new JLabel(name);
+        label.setToolTipText(tip);
         label.setForeground(Theme.MUTED);
         panel.add(label);
         panel.add(value);

@@ -154,6 +154,68 @@ class EngineIntegrationTest {
         start();
     }
 
+    @Test
+    void restingOrdersSurviveARestartWithTheirRemainingQuantityAndTimePriority() throws Exception {
+        try (TestClient alice = TestClient.loggedIn(server.port(), "alice");
+             TestClient carol = TestClient.loggedIn(server.port(), "carol");
+             TestClient bob = TestClient.loggedIn(server.port(), "bob")) {
+            alice.place(new LimitOrder(81, "alice", "AAPL", Side.SELL, 10, 235_00, 1));
+            assertTrue(alice.next(OrderAck.class).accepted());
+            carol.place(new LimitOrder(82, "carol", "AAPL", Side.SELL, 10, 235_00, 1)); // same price, later
+            assertTrue(carol.next(OrderAck.class).accepted());
+            bob.place(new MarketOrder(83, "bob", "AAPL", Side.BUY, 4, 2));
+            assertTrue(bob.next(OrderAck.class).accepted());
+            assertEquals(81, bob.next(TradeEvent.class).trade().sellOrderId());
+        }
+        server.close(); // as if the server had crashed: the in-memory book is gone
+        start();
+
+        try (TestClient bob = TestClient.loggedIn(server.port(), "bob");
+             TestClient alice = new TestClient(server.port())) {
+            LoginResponse aliceBalances = alice.login("alice", TestClient.PASSWORD);
+            assertEquals(START_SHARES - 4, aliceBalances.shares().get("AAPL"));
+            alice.place(new MarketOrder(84, "alice", "AAPL", Side.SELL, 91, 3));
+            assertFalse(alice.next(OrderAck.class).accepted(), "6 of alice's 96 shares are still held after the restart");
+
+            bob.place(new MarketOrder(85, "bob", "AAPL", Side.BUY, 6, 4));
+            assertTrue(bob.next(OrderAck.class).accepted());
+            Trade trade = bob.next(TradeEvent.class).trade();
+            assertEquals(81, trade.sellOrderId(), "alice's order kept its place ahead of carol's");
+            assertEquals(6, trade.quantity(), "only the unfilled remainder was restored");
+        }
+        server.close();
+        Database db = Database.open(dir.resolve("live.db"));
+        OrderRecord alices = db.read(c -> new OrderDao().findById(c, 81L)).orElseThrow();
+        assertEquals(OrderRecord.Status.FILLED, alices.status());
+        assertEquals(10, alices.filledQuantity());
+        assertEquals(OrderRecord.Status.OPEN, db.read(c -> new OrderDao().findById(c, 82L)).orElseThrow().status());
+        start();
+    }
+
+    @Test
+    void marketBuyNeverFillsAbovePriceItHeldCashFor() throws Exception {
+        try (TestClient alice = TestClient.loggedIn(server.port(), "alice");
+             TestClient bob = TestClient.loggedIn(server.port(), "bob")) {
+            alice.place(new LimitOrder(91, "alice", "AAPL", Side.SELL, 1, 270_00, 1)); // in the band of $234.50
+            assertTrue(alice.next(OrderAck.class).accepted());
+            alice.place(new LimitOrder(92, "alice", "AAPL", Side.SELL, 1, 200_00, 2));
+            assertTrue(alice.next(OrderAck.class).accepted());
+            bob.place(new LimitOrder(93, "bob", "AAPL", Side.BUY, 1, 200_00, 3));
+            assertTrue(bob.next(OrderAck.class).accepted());
+            assertEquals(200_00, bob.next(TradeEvent.class).trade().priceCents()); // last price now $200
+
+            // A market buy now holds cash at most $240 a share (the 20% band), so the $270 ask is out of reach.
+            bob.place(new MarketOrder(94, "bob", "AAPL", Side.BUY, 1, 4));
+            assertTrue(bob.next(OrderAck.class).accepted());
+            OrderAck expired = bob.next(OrderAck.class);
+            assertEquals(94, expired.orderId());
+            assertFalse(expired.accepted(), "nothing within the protection price");
+
+            alice.send(new CancelOrderRequest("AAPL", 91));
+            assertTrue(alice.next(OrderAck.class).accepted(), "the $270 ask never traded");
+        }
+    }
+
     private void tradeOnce(long sellId, long buyId) throws Exception {
         try (TestClient alice = TestClient.loggedIn(server.port(), "alice");
              TestClient bob = TestClient.loggedIn(server.port(), "bob")) {

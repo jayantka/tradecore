@@ -55,6 +55,8 @@ final class SymbolMatcher {
 
     private volatile Quote latestQuote;
     private volatile BookSnapshot latestBook;
+    /** Bumped whenever the snapshots change, so the publisher can skip symbols that did not. */
+    private volatile long version;
 
     SymbolMatcher(OrderBook<Order> book, TradeListener tradeSink, int depth) {
         this.book = book;
@@ -148,6 +150,11 @@ final class SymbolMatcher {
     private void refreshSnapshots() {
         latestQuote = book.quote();
         latestBook = book.snapshot(depth);
+        version++; // only the matching thread writes it
+    }
+
+    long version() {
+        return version;
     }
 
     /** Commands that raced with shutdown get a clear error instead of hanging forever. */

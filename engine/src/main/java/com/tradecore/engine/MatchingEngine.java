@@ -11,6 +11,7 @@ import com.tradecore.common.model.Quote;
 import com.tradecore.common.model.Trade;
 import java.time.Duration;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +55,12 @@ public final class MatchingEngine implements AutoCloseable {
     public static final Duration DEFAULT_PUBLISH_INTERVAL = Duration.ofMillis(250);
     public static final int DEFAULT_DEPTH = 10;
     private static final long STOP_TIMEOUT_MILLIS = 5_000;
+    /**
+     * A symbol whose book has not changed is re-published only every this many
+     * intervals (1 s at the default 250 ms), so many quiet symbols do not flood
+     * clients, while quotes still arrive often enough for bots not to treat them as stale.
+     */
+    static final int HEARTBEAT_INTERVALS = 4;
 
     private final Map<String, SymbolMatcher> matchers = new LinkedHashMap<>();
     private final Duration publishInterval;
@@ -64,6 +71,9 @@ public final class MatchingEngine implements AutoCloseable {
     private final List<BookListener> bookListeners = new CopyOnWriteArrayList<>();
 
     private final ScheduledExecutorService marketData;
+    /** Snapshot version last published per symbol; touched only by the market data thread. */
+    private final Map<String, Long> publishedVersions = new HashMap<>();
+    private long publishCount;
     private volatile boolean open;
     private boolean started;
 
@@ -232,7 +242,13 @@ public final class MatchingEngine implements AutoCloseable {
 
     /** Runs on the market data thread every publish interval. */
     private void publishMarketData() {
+        boolean heartbeat = publishCount++ % HEARTBEAT_INTERVALS == 0;
         for (SymbolMatcher matcher : matchers.values()) {
+            long version = matcher.version();
+            Long published = publishedVersions.put(matcher.symbol(), version);
+            if (!heartbeat && published != null && published == version) {
+                continue; // nothing changed since the last publish
+            }
             Quote quote = matcher.latestQuote();
             BookSnapshot book = matcher.latestBook();
             deliver(quoteListeners, listener -> listener.onQuote(quote));
