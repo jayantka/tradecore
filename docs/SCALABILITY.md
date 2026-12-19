@@ -80,17 +80,7 @@ clients: 43 signed in (on virtual threads); 45 platform threads in the JVM
 - **The dashboard only polls while its tab is visible**, so idle browser tabs put no load on the web server or
   the database.
 - **Login hashing runs outside the registration lock**, so slow PBKDF2 logins do not queue behind each other.
-
-## If you need more (not needed for the course)
-
-In order of payoff:
-
-1. **Group commit in `SettlementService`.** Write everything queued as one transaction, with a savepoint per job.
-   This turns hundreds of commits into one under load.
-2. **Server-Sent Events for the dashboard** instead of 1-second polling.
-3. **Serialize each broadcast once**, not once per client, by moving to a simple framed JSON or binary protocol.
-4. **Shard by symbol across processes.** Each symbol's book is already drained by one thread at a time, so symbols can be
-   split across servers, as long as account holds move to a shared ledger.
+  
 
 ## Hosting for free
 
