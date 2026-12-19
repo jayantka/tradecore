@@ -209,10 +209,16 @@ class MatchingEngineTest {
                 flood.add(one.submit(limit("AAPL", "a", Side.BUY, 1, 50)));
             }
             CompletableFuture<MatchResult> quiet = one.submit(limit("MSFT", "q", Side.BUY, 1, 100));
+            // Count the flood at the moment MSFT's order completes, on the matching thread itself.
+            // Counting after await(quiet) would race: on a busy machine the only matching thread can
+            // finish the rest of the flood before this test thread wakes up.
+            AtomicLong floodDoneWhenQuietRan = new AtomicLong(-1);
+            CompletableFuture<Void> counted = quiet.thenRun(() -> floodDoneWhenQuietRan.set(
+                    flood.stream().filter(CompletableFuture::isDone).count()));
             release.countDown();
 
-            await(quiet);
-            long floodDone = flood.stream().filter(CompletableFuture::isDone).count();
+            await(counted);
+            long floodDone = floodDoneWhenQuietRan.get();
             assertTrue(floodDone < flood.size(), "MSFT ran before AAPL's whole flood (" + floodDone + "/"
                     + flood.size() + " done)");
             for (CompletableFuture<MatchResult> f : flood) {

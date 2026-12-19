@@ -193,6 +193,9 @@ final class SymbolMatcher {
             reject(command);
             return;
         }
+        // Counted before the command's future completes, so anyone who has seen the result
+        // also sees it in stats(). Only the one draining thread writes it.
+        handled++;
         try {
             switch (command) {
                 case Submit submit -> handleSubmit(submit);
@@ -211,7 +214,6 @@ final class SymbolMatcher {
             LOG.error("Matcher for {} failed on {}", book.symbol(), command, e);
             fail(command, e);
         }
-        handled++; // only the one draining thread writes it
     }
 
     private void handleSubmit(Submit submit) {
